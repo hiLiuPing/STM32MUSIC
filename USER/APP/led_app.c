@@ -1,10 +1,27 @@
 #include "led_app.h"
+#include "tim.h"
 
-LED_Object_t led_blue;  // PE3 -> TIM3_CH1
-LED_Object_t led_green; // PE4 -> TIM3_CH2
-LED_Object_t led_red;   // PE5 -> TIM3_CH3
+/* F407: TIM2_CH2(PA1)=R, TIM2_CH3(PA2)=G, TIM2_CH4(PA3)=B */
+LED_Object_t led_blue;
+LED_Object_t led_green;
+LED_Object_t led_red;
 
 RGB_Object_t rgb;
+
+void LED_App_Init(void)
+{
+    LED_Driver_Init(&led_red,   LED_R_GPIO_Port, LED_R_Pin, &htim2, TIM_CHANNEL_2, 1U);
+    LED_Driver_Init(&led_green, LED_G_GPIO_Port, LED_G_Pin, &htim2, TIM_CHANNEL_3, 1U);
+    LED_Driver_Init(&led_blue,  LED_B_GPIO_Port, LED_B_Pin, &htim2, TIM_CHANNEL_4, 1U);
+
+    RGB_Init(&rgb, &led_red, &led_green, &led_blue);
+}
+
+void LED_App_Update(void)
+{
+    LED_Driver_Update();
+    RGB_Update(&rgb, 10U);
+}
 
 void LED_CMD_OnEvent(LED_EVT_t event)
 {

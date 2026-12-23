@@ -2,7 +2,7 @@
     FreeRTOS V9.0.0 - Copyright (C) 2016 Real Time Engineers Ltd.
     All rights reserved
 
-    FreeRTOSConfig.h for STM32L431RCT6 (Cortex-M4F)
+    FreeRTOSConfig.h for STM32F407VET6 (Cortex-M4F, 168MHz)
 */
 
 #ifndef FREERTOS_CONFIG_H
@@ -22,8 +22,7 @@
 
 #define configUSE_PREEMPTION                    1
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION 1
-#define configUSE_TICKLESS_IDLE                 1
-#define configEXPECTED_IDLE_TIME_BEFORE_SLEEP   20
+#define configUSE_TICKLESS_IDLE                 0
 #define configCPU_CLOCK_HZ                      ( SystemCoreClock )
 #define configTICK_RATE_HZ                      ( ( TickType_t ) 1000 )
 #define configMAX_PRIORITIES                    32
@@ -46,7 +45,7 @@
 /* Memory allocation related definitions. */
 #define configSUPPORT_STATIC_ALLOCATION         0
 #define configSUPPORT_DYNAMIC_ALLOCATION        1
-#define configTOTAL_HEAP_SIZE                   ( ( size_t ) ( 25 * 1024 ) )
+#define configTOTAL_HEAP_SIZE                   ( ( size_t ) ( 32 * 1024 ) )
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
 /* Hook function related definitions. */
@@ -103,11 +102,5 @@
 #define INCLUDE_xTaskGetHandle                  1
 #define INCLUDE_xTaskResumeFromISR              1
 
-
-void My_PreSleep_Function(uint32_t *x);
-void My_PostSleep_Function(uint32_t x);
-
-#define configPRE_SLEEP_PROCESSING(x)   My_PreSleep_Function(&(x))
-#define configPOST_SLEEP_PROCESSING(x)  My_PostSleep_Function(x)
 
 #endif /* FREERTOS_CONFIG_H */

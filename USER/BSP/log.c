@@ -27,9 +27,11 @@ void log_putc(char ch)
     if (!log_uart) return;
 
     USART_TypeDef *uart = log_uart->Instance;
-    // STM32L4 正确寄存器：ISR / TDR / USART_ISR_TXE
-    while (!(uart->ISR & USART_ISR_TXE));
-    uart->TDR = (uint8_t)ch;
+    // STM32F4 寄存器：SR / DR / USART_SR_TXE
+    while ((uart->SR & USART_SR_TXE) == 0U)
+    {
+    }
+    uart->DR = (uint8_t)ch;
 #endif
 }
 

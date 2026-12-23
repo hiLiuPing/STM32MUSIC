@@ -99,7 +99,13 @@ void Error_Handler(void);
 #define CONNECT_GPIO_Port GPIOE
 
 /* USER CODE BEGIN Private defines */
-
+/* RGB LED PWM pins on TIM2: PA1=CH2(R), PA2=CH3(G), PA3=CH4(B) */
+#define LED_R_Pin GPIO_PIN_1
+#define LED_R_GPIO_Port GPIOA
+#define LED_G_Pin GPIO_PIN_2
+#define LED_G_GPIO_Port GPIOA
+#define LED_B_Pin GPIO_PIN_3
+#define LED_B_GPIO_Port GPIOA
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

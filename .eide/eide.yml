@@ -33,6 +33,32 @@ virtualFolder:
                 - path: Core/Src/stm32f4xx_hal_msp.c
                 - path: Core/Src/stm32f4xx_hal_timebase_tim.c
               folders: []
+            - name: BSP
+              files:
+                - path: USER/BSP/log.c
+                - path: USER/BSP/key.c
+                - path: USER/BSP/multi_led.c
+                - path: USER/BSP/rgb_led.c
+              folders: []
+            - name: APP
+              files:
+                - path: USER/APP/led_app.c
+              folders: []
+            - name: TASK
+              files:
+                - path: USER/TASK/user_TasksInit.c
+              folders: []
+            - name: FreeRTOS
+              files:
+                - path: USER/Middle/FreeRTOS/Source/croutine.c
+                - path: USER/Middle/FreeRTOS/Source/event_groups.c
+                - path: USER/Middle/FreeRTOS/Source/list.c
+                - path: USER/Middle/FreeRTOS/Source/queue.c
+                - path: USER/Middle/FreeRTOS/Source/tasks.c
+                - path: USER/Middle/FreeRTOS/Source/timers.c
+                - path: USER/Middle/FreeRTOS/Source/portable/GCC/ARM_CM4F/port.c
+                - path: USER/Middle/FreeRTOS/Source/portable/MemMang/heap_4.c
+              folders: []
     - name: Drivers
       files: []
       folders:
@@ -91,6 +117,11 @@ targets:
         - Drivers/CMSIS/Include
         - .cmsis/include
         - MDK-ARM/RTE/_STM32MUSIC
+        - USER/APP
+        - USER/BSP
+        - USER/TASK
+        - USER/Middle/FreeRTOS/Source/include
+        - USER/Middle/FreeRTOS/Source/portable/GCC/ARM_CM4F
       libList: []
     excludeList: []
     settings:

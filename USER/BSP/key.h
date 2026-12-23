@@ -25,9 +25,17 @@ extern "C" {
 #define KEY_ALL_MASK            ((uint32_t)((KEY_ID_MAX >= 32) ? 0xFFFFFFFFu : ((1u << KEY_ID_MAX) - 1)))
 
 
-//KEYP
+//KEYP (电源键 SW -> PA0)
 #define KEYB_PORT	SW_GPIO_Port
 #define KEYB_PIN	SW_Pin
+
+//KEY_LEFT / KEY_OK / KEY_RIGHT (PC0/PC1/PC2)
+#define KEY_LEFT_PORT	KEY_LEFT_GPIO_Port
+#define KEY_LEFT_PIN	KEY_LEFT_Pin
+#define KEY_OK_PORT	KEY_OK_GPIO_Port
+#define KEY_OK_PIN	KEY_OK_Pin
+#define KEY_RIGHT_PORT	KEY_RIGHT_GPIO_Port
+#define KEY_RIGHT_PIN	KEY_RIGHT_Pin
 // #define SW_Pin GPIO_PIN_2
 // #define SW_GPIO_Port GPIOA
 
@@ -58,11 +66,10 @@ extern "C" {
  * @brief 按键ID（与掩码位索引一致）
  */
 typedef enum {
-    KEY_ID_B = 0,  // KEYB
-    // KEY_ID_Y,      // KEYY
-    // KEY_ID_L,      // KEYL
-    // KEY_ID_R,      // KEYR
-    // KEY_ID_N,      // KEYN
+    KEY_ID_B = 0,  // SW   -> PA0 (电源键)
+    KEY_ID_LEFT,   // KEY_LEFT  -> PC0
+    KEY_ID_OK,     // KEY_OK    -> PC1
+    KEY_ID_RIGHT,  // KEY_RIGHT -> PC2
     KEY_ID_MAX
 } key_id_t;
 

@@ -23,12 +23,18 @@ typedef enum {
     LED_EVT_STOP,
 } LED_EVT_t;
 
- 
-extern LED_Object_t led_blue;  // PE3 -> TIM3_CH1
-extern LED_Object_t led_green; // PE4 -> TIM3_CH2
-extern LED_Object_t led_red;   // PE5 -> TIM3_CH3
+/* F407: TIM2_CH2(PA1)=R, TIM2_CH3(PA2)=G, TIM2_CH4(PA3)=B */
+extern LED_Object_t led_blue;
+extern LED_Object_t led_green;
+extern LED_Object_t led_red;
 
 extern RGB_Object_t rgb;
+
+/* 初始化三路 LED PWM 与 RGB 效果引擎（调度器启动前或任务中调用）。 */
+void LED_App_Init(void);
+
+/* 周期刷新 LED 效果（建议 10ms 调用一次）。 */
+void LED_App_Update(void);
 
 void LED_CMD_OnEvent(LED_EVT_t event);
 

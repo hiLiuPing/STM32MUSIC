@@ -248,10 +248,9 @@ static bool Key_RegisterDefaultKeys(void)
 {
     bool ok = true;
     ok &= Key_RegisterGPIO(KEY_ID_B, KEYB_PORT, KEYB_PIN, 0);
-    // ok &= Key_RegisterGPIO(KEY_ID_Y, KEYY_PORT, KEYY_PIN, 0);
-    // ok &= Key_RegisterGPIO(KEY_ID_L, KEYL_PORT, KEYL_PIN, 0);
-    // ok &= Key_RegisterGPIO(KEY_ID_R, KEYR_PORT, KEYR_PIN, 0);
-    // ok &= Key_RegisterGPIO(KEY_ID_N, KEYN_PORT, KEYN_PIN, 0);
+    ok &= Key_RegisterGPIO(KEY_ID_LEFT, KEY_LEFT_PORT, KEY_LEFT_PIN, 0);
+    ok &= Key_RegisterGPIO(KEY_ID_OK, KEY_OK_PORT, KEY_OK_PIN, 0);
+    ok &= Key_RegisterGPIO(KEY_ID_RIGHT, KEY_RIGHT_PORT, KEY_RIGHT_PIN, 0);
     return ok;
 }
 
@@ -264,5 +263,5 @@ void Key_Init(void)
     // Key_Port_Init();
     Key_RegisterDefaultKeys();
     Key_SetMode(KEY_MODE_CLICK_ON_RELEASE | KEY_MODE_LONG_ONCE | KEY_MODE_REPEAT);
-    Key_SetLongEnableMask(KEY_BIT(KEY_ID_B));
+    Key_SetLongEnableMask(KEY_ALL_MASK);
 }
