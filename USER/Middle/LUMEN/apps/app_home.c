@@ -12,11 +12,11 @@
 #include "lm_math.h"
 
 #define N       5
-#define CY      29.f
-#define SPACING 40.f
-#define BIG     26.f
-#define SMALL   15.f
-#define DOT_GAP 6.f
+#define CY      72.f
+#define SPACING 86.f
+#define BIG     54.f
+#define SMALL   30.f
+#define DOT_GAP 14.f
 
 typedef struct { const char *label; lm_icon_fn icon; lm_page_t *(*open)(void); } item_t;
 
@@ -46,10 +46,10 @@ static void enter(lm_page_t *p)
     h->primed = true;
     h->sel = 0;
     lm_spring_init(&h->pos, LM_MOTION_CAROUSEL, 0, SPACING);
-    lm_spring_init(&h->label, LM_MOTION_FOLLOW, 0, 58);
+    lm_spring_init(&h->label, LM_MOTION_FOLLOW, 0, SPACING);
     lm_spring_init(&h->lead, LM_MOTION_SNAPPY, 0, DOT_GAP);
     lm_spring_init(&h->trail, LM_MOTION_FOLLOW, 0, DOT_GAP);
-    lm_spring_init(&h->pulse, LM_MOTION_BOUNCY, 0, 3);
+    lm_spring_init(&h->pulse, LM_MOTION_BOUNCY, 0, 4);
     lm_spring_init(&h->squash, LM_MOTION_PRESS, 0, BIG);
     for (int i = 0; i < N; i++) {
         lm_spring_init(&h->act[i], LM_MOTION_GENTLE, i == 0 ? 1.f : 0.f, 30);
@@ -90,7 +90,7 @@ static bool key(lm_page_t *p, lm_event_t e)
 static void focus(lm_page_t *p, float r[4])
 {
     (void)p;
-    const float s = BIG + 8;
+    const float s = BIG + 18;
     r[0] = LM_W / 2.f - s / 2; r[1] = CY - s / 2; r[2] = s; r[3] = s;
 }
 
@@ -116,14 +116,14 @@ static void icon_xy(home_t *h, int i, float d, float *x, float *y, float *vis)
 {
     float ad = lm_absf(d);
     *x = LM_W / 2.f + d * SPACING;
-    *y = CY + lm_minf(3.f, 2.f * ad * ad);
+    *y = CY + lm_minf(6.f, 4.f * ad * ad);
     *vis = 1.f;
     if (!h->intro) return;
     float t = lm_clamp01((h->base.age - 0.1f - 0.075f * (float)lm_absf((float)(i - h->sel))) / 0.6f);
     if (t >= 1) return;
     float side = d < 0 ? -1.f : d > 0 ? 1.f : 0.f;
     float u = lm_curve(LM_CURVE_STANDARD, t);
-    lm_qbez(LM_W / 2.f + side * 20, LM_H + 16, *x + side * 26, *y - 20, *x, *y, u, x, y);
+    lm_qbez(LM_W / 2.f + side * 46, LM_H + 30, *x + side * 56, *y - 44, *x, *y, u, x, y);
     *vis = lm_clamp01(t * 2.5f);
 }
 
@@ -140,7 +140,7 @@ static void render(lm_page_t *p, lm_gfx_t *g)
 {
     home_t *h = (home_t *)p;
     float sb = intro(h, 0.05f, 0.4f, LM_CURVE_DECEL);
-    lm_gfx_off_push(g, 0, -9.f * (1 - sb));
+    lm_gfx_off_push(g, 0, -16.f * (1 - sb));
     app_status_bar(p->ui, g, 0);
     lm_gfx_off_pop(g);
 
@@ -167,20 +167,20 @@ static void render(lm_page_t *p, lm_gfx_t *g)
 
     float e = intro(h, 0.4f, 0.5f, LM_CURVE_OVERSHOOT);
     if (e > 0) {
-        float spread = 15.5f + h->pulse.value * 2.5f + lm_minf(3.f, lm_absf(h->pos.vel) * 1.2f);
-        brackets(g, LM_W / 2.f, CY, spread * e * (1 - h->squash.value * 0.6f), 5);
+        float spread = BIG * 0.5f + 14.f + h->pulse.value * 4.f + lm_minf(6.f, lm_absf(h->pos.vel) * 2.f);
+        brackets(g, LM_W / 2.f, CY, spread * e * (1 - h->squash.value * 0.6f), 10);
     }
 
     /* labels ride the trailing `label` system and cross-dissolve */
     float lp = h->label.value, le = intro(h, 0.3f, 0.45f, LM_CURVE_DECEL);
     lm_font(g, LM_FONT_UI);
-    lm_gfx_clip_push(g, 8, 46, LM_W - 16, 10);
+    lm_gfx_clip_push(g, 18, 118, LM_W - 36, 22);
     for (int i = 0; i < N; i++) {
         float d = (float)i - lp;
         float lvl = lm_clamp01(1 - lm_absf(d) * 1.25f) * le;
         if (lm_absf(d) > 1.2f || lvl <= 0) continue;
         lm_gfx_alpha(g, lvl);
-        lm_text_center(g, LM_W / 2.f + d * 58, 47 + (1 - le) * 6, ITEMS[i].label);
+        lm_text_center(g, LM_W / 2.f + d * SPACING, 122 + (1 - le) * 10, ITEMS[i].label);
     }
     lm_gfx_alpha(g, 1);
     lm_gfx_clip_pop(g);
@@ -188,10 +188,10 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     float de = intro(h, 0.45f, 0.4f, LM_CURVE_DECEL);
     if (de > 0) {
         float x0 = LM_W / 2.f - (N - 1) * DOT_GAP / 2;
-        for (int i = 0; i < N; i++) lm_pixel(g, x0 + (float)i * DOT_GAP, 59);
+        for (int i = 0; i < N; i++) lm_box(g, x0 + (float)i * DOT_GAP - 2, 153, 4, 4);
         float a = lm_minf(h->lead.value, h->trail.value), b = lm_maxf(h->lead.value, h->trail.value);
-        float xa = x0 + a * DOT_GAP - 2, xb = x0 + b * DOT_GAP + 2;
-        lm_rbox(g, xa + 0.5f, 58, lm_maxf(4, xb - xa), 3, 1);
+        float xa = x0 + a * DOT_GAP - 4, xb = x0 + b * DOT_GAP + 4;
+        lm_rbox(g, xa + 0.5f, 150, lm_maxf(8, xb - xa), 8, 4);
     }
 }
 

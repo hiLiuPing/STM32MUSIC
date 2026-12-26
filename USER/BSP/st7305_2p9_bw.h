@@ -22,7 +22,7 @@ extern SPI_HandleTypeDef hspi1;
 #define ST7305_RES_PORT            SPI1_RST_GPIO_Port
 #define ST7305_RES_PIN             SPI1_RST_Pin
 
-
+ 
 
 
 
@@ -84,6 +84,9 @@ void ST7305_BlitRgb565(int16_t x, int16_t y, int16_t width, int16_t height,
                        const uint16_t *pixels);
 void ST7305_BlitMono1(int16_t x, int16_t y, int16_t width, int16_t height,
                       const uint8_t *pixels, uint16_t stride_bytes);
+/* 快速整屏刷新：pixels 为 384x168 横屏 1bpp（bit7=最左），直接写入面板显存，
+ * 随后调用 ST7305_Display() 整屏输出（仅 rotation 0）。 */
+void ST7305_BlitMono1Fast(const uint8_t *pixels, uint16_t stride_bytes);
 
 /* ==================== 横屏 384x168 UI 绘图原语 ==================== */
 void ST7305_SetRotation(uint8_t rot);

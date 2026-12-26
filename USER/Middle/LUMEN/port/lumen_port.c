@@ -12,9 +12,8 @@
  *          SW        (PA0) -> BACK（WK_UP 按键，按高电平有效处理）
  *   时间 : 使用片上 RTC（hrtc）；设置项暂不持久化（占位）。
  *
- * LUMEN 核心固定按 128x64 页面格式（8 页 x 128 字节）渲染；
- * 这里在 flush 时把 128x64 的帧缓冲整数倍（2x）放大后居中映射到
- * 384x168 面板，再通过 ST7305 驱动整屏刷新。
+ * LUMEN 画布分辨率已改为 384x168（21 页 x 384 字节页面格式），
+ * flush 时直接转换为面板 1bpp 横屏格式并通过 ST7305 驱动整屏刷新。
  */
 #include "lumen_port.h"
 
@@ -34,14 +33,6 @@
 #include "lm_config.h"
 
 /* ================================================================ 配置 */
-/* UI 帧缓冲放大倍数（整数，保证像素锐利） */
-#ifndef LUMEN_UI_SCALE
-#define LUMEN_UI_SCALE              2
-#endif
-#define LUMEN_UI_W                  (LM_W * LUMEN_UI_SCALE)
-#define LUMEN_UI_H                  (LM_H * LUMEN_UI_SCALE)
-#define LUMEN_UI_OFF_X              ((ST7305_LANDSCAPE_WIDTH - LUMEN_UI_W) / 2)
-#define LUMEN_UI_OFF_Y              ((ST7305_LANDSCAPE_HEIGHT - LUMEN_UI_H) / 2)
 
 /* 面板反显开关：0 = 正常（黑字白底），1 = 反显 */
 #ifndef LUMEN_ST7305_INVERT
@@ -52,17 +43,19 @@
 #ifndef LUMEN_TASK_PERIOD_MS
 #define LUMEN_TASK_PERIOD_MS        10U
 #endif
-/* SW（PA0/WK_UP）按下电平：1 = 高电平有效（默认），0 = 低电平有效 */
+/* SW（PA0）按下电平：与 key.c 默认注册保持一致（低电平有效）。
+ * 若硬件为高电平有效，改为 1 并同时把 PA0 改为下拉/浮空。 */
 #ifndef LUMEN_KEY_SW_ACTIVE_HIGH
-#define LUMEN_KEY_SW_ACTIVE_HIGH    1
+#define LUMEN_KEY_SW_ACTIVE_HIGH    0
 #endif
 
-/* 传给 ST7305_BlitMono1 的 1bpp 横屏图像（384x168） */
+/* 传给 ST7305 的 1bpp 横屏图像（384x168，与 LUMEN 画布同分辨率） */
 #define LUMEN_BLIT_STRIDE           (ST7305_LANDSCAPE_WIDTH / 8U)
 
 /* ================================================================ 状态 */
 static lm_ui_t s_ui;
 static bool    s_ready;
+static bool    s_panel_power_ready;   /* 初始化完成后才允许 0x28/0x29 控制 */
 static uint8_t s_blit[LUMEN_BLIT_STRIDE * ST7305_LANDSCAPE_HEIGHT];
 
 /* ================================================================ 日志 */
@@ -78,28 +71,26 @@ static void lumen_log(const char *fmt, ...)
 }
 
 /* ================================================================ 刷屏 */
-/* LUMEN 页面格式：byte = 8 个纵向像素，bit0 在最上；
- * 放大 LUMEN_UI_SCALE 倍后放到横屏图像居中位置，1 = 有墨（黑点）。 */
+/* LUMEN 页面格式（21 页 x 384 字节，byte 内 bit0 在上）逐 8x8 块转置为
+ * ST7305 的横屏 1bpp 行格式（bit7=最左），再交给驱动整屏刷新。 */
 static void build_blit(const uint8_t *fb)
 {
-    memset(s_blit, 0, sizeof(s_blit));
-    for (uint32_t uy = 0; uy < LM_H; uy++) {
-        const uint8_t *src_row = fb + (uy >> 3) * LM_W;
-        const uint8_t bit_mask = (uint8_t)(1U << (uy & 7U));
-        for (uint32_t ux = 0; ux < LM_W; ux++) {
-            uint32_t px;
-            uint32_t lx;
-            if ((src_row[ux] & bit_mask) == 0U) {
-                continue;
-            }
-            px = (uint32_t)LUMEN_UI_OFF_X + ux * LUMEN_UI_SCALE;
-            for (uint32_t dy = 0; dy < LUMEN_UI_SCALE; dy++) {
-                const uint32_t ly = (uint32_t)LUMEN_UI_OFF_Y + uy * LUMEN_UI_SCALE + dy;
-                for (uint32_t dx = 0; dx < LUMEN_UI_SCALE; dx++) {
-                    lx = px + dx;
-                    s_blit[ly * LUMEN_BLIT_STRIDE + (lx >> 3)] |=
-                        (uint8_t)(0x80U >> (lx & 7U));
-                }
+    for (uint32_t pg = 0; pg < LM_PAGES; pg++) {
+        const uint8_t *src = fb + (uint32_t)pg * LM_W;
+        uint8_t *dst = s_blit + (uint32_t)pg * 8U * LUMEN_BLIT_STRIDE;
+        for (uint32_t xb = 0; xb < (uint32_t)(LM_W / 8); xb++) {
+            const uint8_t *c = src + xb * 8U;
+            for (uint32_t k = 0; k < 8U; k++) {
+                uint8_t out = (uint8_t)(
+                    (uint8_t)(((c[0] >> k) & 1U) << 7) |
+                    (uint8_t)(((c[1] >> k) & 1U) << 6) |
+                    (uint8_t)(((c[2] >> k) & 1U) << 5) |
+                    (uint8_t)(((c[3] >> k) & 1U) << 4) |
+                    (uint8_t)(((c[4] >> k) & 1U) << 3) |
+                    (uint8_t)(((c[5] >> k) & 1U) << 2) |
+                    (uint8_t)(((c[6] >> k) & 1U) << 1) |
+                    (uint8_t)((c[7] >> k) & 1U));
+                dst[k * LUMEN_BLIT_STRIDE + xb] = out;
             }
         }
     }
@@ -111,8 +102,7 @@ static void port_flush(void *ctx, const uint8_t *fb, uint8_t pages)
     (void)pages;                             /* 整屏重绘，忽略脏页位图 */
 
     build_blit(fb);
-    ST7305_BlitMono1(0, 0, ST7305_LANDSCAPE_WIDTH, ST7305_LANDSCAPE_HEIGHT,
-                     s_blit, LUMEN_BLIT_STRIDE);
+    ST7305_BlitMono1Fast(s_blit, LUMEN_BLIT_STRIDE);
     ST7305_Display();
 }
 
@@ -125,6 +115,13 @@ static void port_contrast(void *ctx, uint8_t level)
 static void port_power(void *ctx, bool on)
 {
     (void)ctx;
+    /* lm_ui_init() 内部会调用一次 set_power(false)（0x28），
+     * 若在屏刚初始化完就立即关显示再开，容易让 ST7305 反复进入
+     * 关/开显示状态。初始化阶段忽略该调用，等 UI 正式启动后再响应。 */
+    if (!s_panel_power_ready)
+    {
+        return;
+    }
     ST7305_DisplayOn(on);
 }
 
@@ -219,13 +216,21 @@ lm_ui_t *Lumen_GetUi(void)
 int Lumen_PortInit(void)
 {
     lm_port_t port = {0};
+    uint32_t  t0;
 
     if (s_ready)
     {
         return 0;
     }
 
+    s_panel_power_ready = false;
+
+    /* 与参考工程 bsp_display_init() 对齐：
+     * 复位/初始化 -> 关闭反显 -> 清屏并整屏刷新 -> 确认 Display ON。 */
+    t0 = HAL_GetTick();
     ST7305_Init();
+    lumen_log("[LUMEN] st7305 init %lu ms",
+              (unsigned long)(HAL_GetTick() - t0));
 #if LUMEN_ST7305_INVERT
     ST7305_DisplayInversion(true);
 #else
@@ -233,6 +238,7 @@ int Lumen_PortInit(void)
 #endif
     ST7305_ClearDisplay();
     ST7305_Display();
+    ST7305_DisplayOn(true);
 
     port.millis        = port_millis;
     port.read_keys     = port_keys;
@@ -244,13 +250,18 @@ int Lumen_PortInit(void)
     port.set_power     = port_power;
     port.key_layout    = LM_LAYOUT_4KEY;
 
+    /* lm_ui_init 里会先 set_power(false)，此时 s_panel_power_ready=false 被忽略 */
     lm_ui_init(&s_ui, &port, app_defaults, S_COUNT);
+    s_panel_power_ready = true;
+
+    /* 启动页面（boot）前先确保显示开，随后 lm_wake 会再发一次 0x29（幂等） */
+    ST7305_DisplayOn(true);
     app_start(&s_ui);
 
     s_ready = true;
-    lumen_log("[LUMEN] st7305 %dx%d scale=%d init ok",
+    lumen_log("[LUMEN] st7305 %dx%d init ok, keys_raw=0x%02X",
               (int)ST7305_LANDSCAPE_WIDTH, (int)ST7305_LANDSCAPE_HEIGHT,
-              (int)LUMEN_UI_SCALE);
+              (unsigned)port_keys(NULL));
     return 0;
 }
 

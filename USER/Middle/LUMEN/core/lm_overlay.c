@@ -1,6 +1,6 @@
 /*
  * Toast / dialog / bottom sheet. Each is a static singleton implementing
- * the lm_overlay_ops_t interface.
+ * the lm_overlay_ops_t interface. Geometry tuned for 384x168.
  */
 #include "lm_overlay.h"
 
@@ -32,7 +32,7 @@ static void toast_close(lm_overlay_t *o)
     toast_t *t = (toast_t *)o;
     o->closing = true;
     lm_spring_motion(&t->y, LM_MOTION_EXIT);      /* tiny lift, then away */
-    lm_spring_set(&t->y, -18.f);
+    lm_spring_set(&t->y, -30.f);
 }
 
 static void toast_update(lm_overlay_t *o, float dt)
@@ -40,21 +40,24 @@ static void toast_update(lm_overlay_t *o, float dt)
     toast_t *t = (toast_t *)o;
     lm_spring_update(&t->y, dt);
     if (!o->closing && o->age > t->life) toast_close(o);
-    if (o->closing && t->y.value < -15.f) o->dead = true;
+    if (o->closing && t->y.value < -26.f) o->dead = true;
 }
 
 static void icon_small(lm_gfx_t *g, lm_icon_t k, float x, float y)
 {
     if (k == LM_ICON_CHECK) {
-        lm_line(g, x, y + 3, x + 2, y + 5);
-        lm_line(g, x + 2, y + 5, x + 6, y + 1);
+        lm_line(g, x, y + 5, x + 4, y + 10);
+        lm_line(g, x + 4, y + 10, x + 12, y + 1);
     } else if (k == LM_ICON_WIFI) {
-        lm_pixel(g, x + 3, y + 5);
-        lm_hline(g, x + 2, y + 3, 3);
-        lm_hline(g, x + 1, y + 1, 5);
+        lm_pixel(g, x + 5, y + 8);
+        lm_hline(g, x + 3, y + 5, 5);
+        lm_pixel(g, x + 2, y + 6); lm_pixel(g, x + 8, y + 6);
+        lm_hline(g, x + 1, y + 2, 9);
+        lm_pixel(g, x, y + 3); lm_pixel(g, x + 10, y + 3);
     } else {
-        lm_pixel(g, x + 3, y);
-        lm_vline(g, x + 3, y + 2, 4);
+        lm_pixel(g, x + 5, y);
+        lm_vline(g, x + 5, y + 3, 4);
+        lm_pixel(g, x + 5, y + 9);
     }
 }
 
@@ -63,14 +66,14 @@ static void toast_render(lm_overlay_t *o, lm_gfx_t *g)
     toast_t *t = (toast_t *)o;
     float x = (float)lm_roundi(LM_W / 2.f - t->w / 2.f);
     float y = (float)lm_roundi(t->y.value);
-    float h = 13.f + (float)(int)(lm_clamp01(lm_absf(t->y.vel) / 60.f) * 2.f);  /* velocity stretch */
-    lm_gfx_mode(g, LM_CLEAR); lm_rbox(g, x - 1, y - 1, t->w + 2, h + 2, 7);
-    lm_gfx_mode(g, LM_SET);   lm_rbox(g, x, y, t->w, h, 6);
-    lm_gfx_mode(g, LM_CLEAR); lm_disc(g, x + 8.5f, y + h / 2, 4.5f);
-    lm_gfx_mode(g, LM_SET);   icon_small(g, t->icon, x + 5, y + h / 2 - 3);
+    float h = 26.f + (float)(int)(lm_clamp01(lm_absf(t->y.vel) / 60.f) * 3.f);  /* velocity stretch */
+    lm_gfx_mode(g, LM_CLEAR); lm_rbox(g, x - 2, y - 2, t->w + 4, h + 4, 13);
+    lm_gfx_mode(g, LM_SET);   lm_rbox(g, x, y, t->w, h, 12);
+    lm_gfx_mode(g, LM_CLEAR); lm_disc(g, x + 16, y + h / 2, 9.f);
+    lm_gfx_mode(g, LM_SET);   icon_small(g, t->icon, x + 10, y + h / 2 - 5);
     lm_gfx_mode(g, LM_CLEAR);
     lm_font(g, LM_FONT_UI);
-    lm_text(g, x + 17, y + (h - (float)lm_font_h(g)) / 2.f, t->text);
+    lm_text(g, x + 32, y + (h - (float)lm_font_h(g)) / 2.f, t->text);
     lm_gfx_mode(g, LM_SET);
 }
 
@@ -89,10 +92,10 @@ void lm_toast(lm_ui_t *ui, const char *text, lm_icon_t icon)
     t->icon = icon;
     t->life = 1.8f;
     lm_font(&ui->gfx, LM_FONT_UI);
-    t->w = (float)lm_text_w(&ui->gfx, t->text) + 24.f;
-    if (!up) lm_spring_init(&t->y, LM_MOTION_BOUNCY, -16.f, 1.f);
+    t->w = (float)lm_text_w(&ui->gfx, t->text) + 44.f;
+    if (!up) lm_spring_init(&t->y, LM_MOTION_BOUNCY, -28.f, 1.f);
     else lm_spring_motion(&t->y, LM_MOTION_BOUNCY);     /* retarget in flight */
-    lm_spring_set(&t->y, 3.f);
+    lm_spring_set(&t->y, 4.f);
     lm_show(ui, &t->base);
 }
 
@@ -106,15 +109,15 @@ typedef struct {
 } dialog_t;
 
 static dialog_t s_dialog;
-#define DW 110
-#define DH 46
+#define DW 260
+#define DH 88
 #define DX ((LM_W - DW) / 2)
 #define DY ((LM_H - DH) / 2)
 
 static void btn_rect(int i, float r[4])
 {
-    const int gap = 4, bw = (DW - 8 - gap) / 2;
-    r[0] = (float)(DX + 4 + i * (bw + gap)); r[1] = (float)(DY + DH - 15); r[2] = (float)bw; r[3] = 11;
+    const int gap = 8, bw = (DW - 16 - gap) / 2;
+    r[0] = (float)(DX + 8 + i * (bw + gap)); r[1] = (float)(DY + DH - 34); r[2] = (float)bw; r[3] = 26;
 }
 
 static void dialog_cursor(dialog_t *dl, bool snap)
@@ -170,11 +173,11 @@ static void dialog_update(lm_overlay_t *o, float dt)
 
 static void warn_glyph(lm_gfx_t *g, float x, float y)
 {
-    float tri[6] = { x + 4.5f, y + 0.5f, x + 9.5f, y + 9.5f, x - 0.5f, y + 9.5f };
+    float tri[6] = { x + 10.5f, y + 0.5f, x + 21.5f, y + 19.5f, x - 0.5f, y + 19.5f };
     lm_poly(g, tri, 3);
     lm_gfx_mode(g, LM_CLEAR);
-    lm_vline(g, x + 4, y + 3, 3);
-    lm_pixel(g, x + 4, y + 7);
+    lm_vline(g, x + 10, y + 7, 7);
+    lm_pixel(g, x + 10, y + 16);
     lm_gfx_mode(g, LM_SET);
 }
 
@@ -193,31 +196,31 @@ static void dialog_render(lm_overlay_t *o, lm_gfx_t *g)
     if (buf) { lm_gfx_target(g, buf); lm_gfx_clear(g); }
     float dx = dl->shake.value;
     lm_gfx_off_push(g, dx, 0);
-    lm_rframe(g, DX, DY, DW, DH, 5);
-    lm_rframe(g, DX + 1, DY + 1, DW - 2, DH - 2, 4);
+    lm_rframe(g, DX, DY, DW, DH, 9);
+    lm_rframe(g, DX + 2, DY + 2, DW - 4, DH - 4, 7);
     lm_font(g, LM_FONT_UI);
     if (dl->busy < 0) {
-        warn_glyph(g, DX + 8, DY + 5);
-        lm_text(g, DX + 22, DY + 5, dl->d.title);
-        lm_text(g, DX + 8, DY + 17, dl->d.message);
+        warn_glyph(g, DX + 16, DY + 13);
+        lm_text(g, DX + 46, DY + 14, dl->d.title);
+        lm_text(g, DX + 18, DY + 40, dl->d.message);
         for (int i = 0; i < 2; i++) {
             float r[4];
             btn_rect(i, r);
-            lm_rframe(g, r[0], r[1], r[2], r[3], 3);
-            lm_text_center(g, r[0] + r[2] / 2, r[1] + 2, dl->d.buttons[i]);
+            lm_rframe(g, r[0], r[1], r[2], r[3], 6);
+            lm_text_center(g, r[0] + r[2] / 2, r[1] + (r[3] - (float)lm_font_h(g)) / 2, dl->d.buttons[i]);
         }
         float r[4];
         btn_rect(dl->sel, r);
         float cw = dl->cur_w.value;
         lm_gfx_mode(g, LM_XOR);
-        lm_rbox(g, dl->cur_x.value + (r[2] - cw) / 2, r[1], cw, 11, 3);
+        lm_rbox(g, dl->cur_x.value + (r[2] - cw) / 2, r[1], cw, r[3], 6);
         lm_gfx_mode(g, LM_SET);
     } else {
-        lm_draw_spinner(g, DX + DW / 2.f, DY + 18, 7, dl->busy, 2.f);
+        lm_draw_spinner(g, DX + DW / 2.f, DY + 30, 14, dl->busy, 3.f);
         char t[24];
         int dots = 1 + (int)(dl->busy * 4.f) % 3;
         snprintf(t, sizeof(t), "%s%.*s", dl->d.busy_text, dots, "...");
-        lm_text_center(g, DX + DW / 2.f, DY + 30, t);
+        lm_text_center(g, DX + DW / 2.f, DY + 56, t);
     }
     lm_gfx_off_pop(g);
     if (!buf) return;
@@ -227,7 +230,7 @@ static void dialog_render(lm_overlay_t *o, lm_gfx_t *g)
     float bx = DX - 1 + dx, by = DY - 1;
     float w = (DW + 2) * s, h = (DH + 2) * s;
     float x = cx + (bx - cx) * s, y = cy + (by - cy) * s;
-    lm_buf_blit_region(screen, buf, bx, by, DW + 2, DH + 2, x, y, w, h, 6.f * s, 1.f, true);
+    lm_buf_blit_region(screen, buf, bx, by, DW + 2, DH + 2, x, y, w, h, 8.f * s, 1.f, true);
 }
 
 static const lm_spring_t *dialog_probe(lm_overlay_t *o, const char **label)
@@ -272,7 +275,7 @@ typedef struct {
 } sheet_t;
 
 static sheet_t s_sheet;
-#define SH 40
+#define SH 88
 
 static float sheet_frac(const sheet_t *s, int32_t v)
 {
@@ -286,7 +289,7 @@ static void sheet_close(lm_overlay_t *o)
     sheet_t *s = (sheet_t *)o;
     o->closing = true;
     lm_spring_motion(&s->y, LM_MOTION_SMOOTH);
-    lm_spring_set(&s->y, LM_H + 3.f);
+    lm_spring_set(&s->y, LM_H + 4.f);
 }
 
 static void sheet_key(lm_overlay_t *o, lm_event_t e)
@@ -328,29 +331,29 @@ static void sheet_render(lm_overlay_t *o, lm_gfx_t *g)
     float yv = s->y.value;
     dim_backdrop(g, lm_remap(yv, LM_H, LM_H - SH, 0, 1));
     float y = (float)lm_roundi(yv);
-    const float x0 = 2, w = LM_W - 4;
-    lm_gfx_mode(g, LM_CLEAR); lm_rbox(g, x0 - 1, y - 1, w + 2, SH + 10, 6);
-    lm_gfx_mode(g, LM_SET);   lm_rframe(g, x0, y, w, SH + 8, 5);
-    lm_dotted_hline(g, LM_W / 2.f - 6, y + 3, 13, 2);
+    const float x0 = 10, w = LM_W - 20;
+    lm_gfx_mode(g, LM_CLEAR); lm_rbox(g, x0 - 2, y - 2, w + 4, SH + 4, 12);
+    lm_gfx_mode(g, LM_SET);   lm_rframe(g, x0, y, w, SH, 9);
+    lm_dotted_hline(g, LM_W / 2.f - 8, y + 8, 17, 3);
     /* sun glyph whose rays grow with the value */
-    float sx = x0 + 11, sy = y + 14, v = s->fill.value;
-    lm_disc(g, sx, sy, 2.2f + 0.8f * v);
+    float sx = x0 + 30, sy = y + 36, v = s->fill.value;
+    lm_disc(g, sx, sy, 4.5f + 1.5f * v);
     for (int i = 0; i < 8; i++) {
-        float a = (float)i * LM_PI / 4.f, r0 = 4.5f, r1 = 4.5f + 2.2f * lm_clamp01(v);
+        float a = (float)i * LM_PI / 4.f, r0 = 9.f, r1 = 9.f + 4.5f * lm_clamp01(v);
         lm_line(g, sx + lm_sinf(a) * r0, sy - lm_cosf(a) * r0, sx + lm_sinf(a) * r1, sy - lm_cosf(a) * r1);
     }
     lm_font(g, LM_FONT_UI);
-    lm_text(g, x0 + 22, y + 10, s->d.title);
+    lm_text(g, x0 + 52, y + 24, s->d.title);
     lm_font(g, LM_FONT_MID);
     int pw = lm_text_w(g, "100%");
-    lm_roll_draw(&s->pct, g, x0 + w - 8 - (float)pw, y + 6);
-    float bx = x0 + 8 + s->shake.value, by = y + 26, bw = w - 16;
-    lm_rframe(g, bx, by, bw, 7, 3);
-    lm_rbox(g, bx + 2, by + 2, lm_maxf(3.f, (bw - 4) * lm_clampf(v, 0, 1.05f)), 3, 1);
+    lm_roll_draw(&s->pct, g, x0 + w - 24 - (float)pw, y + 20);
+    float bx = x0 + 18 + s->shake.value, by = y + 58, bw = w - 36;
+    lm_rframe(g, bx, by, bw, 14, 6);
+    lm_rbox(g, bx + 3, by + 3, lm_maxf(6.f, (bw - 6) * lm_clampf(v, 0, 1.05f)), 8, 4);
     for (int i = 0; i < 11; i++) {
-        float tx = bx + 2 + (bw - 5) * (float)i / 10.f;
-        lm_pixel(g, tx, by + 10);
-        if (i % 5 == 0) lm_pixel(g, tx, by + 11);
+        float tx = bx + 4 + (bw - 9) * (float)i / 10.f;
+        lm_pixel(g, tx, by + 17);
+        if (i % 5 == 0) lm_pixel(g, tx, by + 18);
     }
 }
 

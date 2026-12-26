@@ -10,7 +10,7 @@
 #include "lm_widgets.h"
 
 #define NP 34
-#define STEP 4.f
+#define STEP 9.f
 #define SAMPLE 0.25f
 #define NTAB 3
 static const char *TABS[NTAB] = { "CPU", "RAM", "TEMP" };
@@ -45,9 +45,9 @@ static void fmt(mon_t *m, char *b, float v)
 
 static float tab_x(lm_gfx_t *g, int i)
 {
-    lm_font(g, LM_FONT_TINY);
-    float x = 3;
-    for (int j = 0; j < i; j++) x += (float)lm_text_w(g, TABS[j]) + 7;
+    lm_font(g, LM_FONT_UI);
+    float x = 14;
+    for (int j = 0; j < i; j++) x += (float)lm_text_w(g, TABS[j]) + 22;
     return x;
 }
 
@@ -72,7 +72,7 @@ static void enter(lm_page_t *p)
     memset(m->v, 0, sizeof(m->v));
     lm_spring_init(&m->ul_x, LM_MOTION_SNAPPY, 0, 1);
     lm_spring_init(&m->ul_w, LM_MOTION_FOLLOW, 0, 1);   /* width lags: underline stretches */
-    lm_spring_init(&m->badge, LM_MOTION_BOUNCY, 0, 15);
+    lm_spring_init(&m->badge, LM_MOTION_BOUNCY, 0, 30);
     lm_spring_init(&m->probe_pt, LM_MOTION_SMOOTH, 0, 40);
     lm_tween_start(&m->reveal, 0, 1, 0.7f, LM_CURVE_STANDARD, 0.15f);
     char b[5]; fmt(m, b, m->hist[0][NP - 1]);
@@ -152,20 +152,20 @@ static void update(lm_page_t *p, float dt)
 static void render(lm_page_t *p, lm_gfx_t *g)
 {
     mon_t *m = (mon_t *)p;
-    for (int i = 0; i < NTAB; i++) { float x = tab_x(g, i); lm_text(g, x, 2, TABS[i]); }
-    lm_box(g, m->ul_x.value, 9, m->ul_w.value, 1);
-    float vx = LM_W - 3 - (float)lm_roll_width(&m->value, g);
-    lm_roll_draw(&m->value, g, vx, 1);
+    for (int i = 0; i < NTAB; i++) { float x = tab_x(g, i); lm_text(g, x, 5, TABS[i]); }
+    lm_rbox(g, m->ul_x.value, 27, m->ul_w.value, 3, 1);
+    float vx = LM_W - 12 - (float)lm_roll_width(&m->value, g);
+    lm_roll_draw(&m->value, g, vx, 2);
 
-    const float gy0 = 20, gh = 42;
+    const float gy0 = 40, gh = LM_H - gy0 - 16;
     for (int f = 1; f <= 3; f++)
-        lm_dotted_hline(g, (float)((int)(m->t * 8) % 4), gy0 + gh * (1 - 0.25f * (float)f), LM_W, 4);
+        lm_dotted_hline(g, (float)((int)(m->t * 8) % 4), gy0 + gh * (1 - 0.25f * (float)f), LM_W, 6);
     float rv = lm_tween_value(&m->reveal);
     float scroll = m->paused ? 0 : (m->acc / SAMPLE) * STEP;
     float xs[NP], ys[NP];
     for (int i = 0; i < NP; i++) {
         xs[i] = (float)i * STEP - scroll + (LM_W - (NP - 1) * STEP);
-        ys[i] = gy0 + gh - 2 - m->y[i] * (gh - 6);
+        ys[i] = gy0 + gh - 3 - m->y[i] * (gh - 8);
     }
     lm_gfx_clip_push(g, 0, gy0, LM_W * rv, gh + 1);
     /* ~30% dithered fill under the curve, then the stroke */
@@ -183,17 +183,17 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     for (int i = 0; i < NP - 1; i++) lm_line(g, xs[i], ys[i], xs[i + 1], ys[i + 1]);
     lm_hline(g, 0, gy0 + gh, LM_W);
     float hx = xs[NP - 1] - 1, hy = ys[NP - 1];
-    lm_gfx_mode(g, LM_CLEAR); lm_disc(g, hx, hy, 2.3f);
-    lm_gfx_mode(g, LM_SET);   lm_ring(g, hx, hy, 2.3f, 1);
+    lm_gfx_mode(g, LM_CLEAR); lm_disc(g, hx, hy, 4.5f);
+    lm_gfx_mode(g, LM_SET);   lm_ring(g, hx, hy, 4.5f, 2);
     lm_gfx_clip_pop(g);
     float b = m->badge.value;
     if (b > 0.02f) {
-        const float bw = 34;
-        float by = lm_lerpf(gy0 - 12, gy0 + 3, b);
-        lm_rbox(g, LM_W / 2.f - bw / 2, by, bw, 9, 3);
+        const float bw = 96, bh = 22;
+        float by = lm_lerpf(gy0 - 26, gy0 + 8, b);
+        lm_rbox(g, LM_W / 2.f - bw / 2, by, bw, bh, 6);
         lm_gfx_mode(g, LM_CLEAR);
-        lm_font(g, LM_FONT_TINY);
-        lm_text_center(g, LM_W / 2.f + 0.5f, by + 2, "PAUSED");
+        lm_font(g, LM_FONT_UI);
+        lm_text_center(g, LM_W / 2.f, by + 3, "PAUSED");
         lm_gfx_mode(g, LM_SET);
     }
 }

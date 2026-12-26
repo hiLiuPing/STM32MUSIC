@@ -14,7 +14,7 @@ const int32_t app_defaults[S_COUNT] = {
     [S_WIFI]          = 0,
 };
 
-/* time on the left, radios + battery on the right; 7 px tall */
+/* time on the left, radios + battery on the right; 10 px tall */
 void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 {
     lm_datetime_t now;
@@ -22,19 +22,18 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
     char t[8];
     snprintf(t, sizeof(t), "%02d:%02d", now.hour, now.min);
     lm_font(g, LM_FONT_TINY);
-    lm_text(g, 2, y + 1, t);
-    float x = LM_W - 2 - 13;
-    lm_draw_battery(g, x, y + 1, 0.72f);
-    x -= 10;
-    lm_draw_wifi(g, x, y + 3, lm_setting(ui, S_WIFI) != 0);
+    lm_text(g, 8, y + 3, t);
+    float x = LM_W - 8 - 18;
+    lm_draw_battery(g, x, y + 3, 0.72f);
+    x -= 16;
+    lm_draw_wifi(g, x, y + 8, lm_setting(ui, S_WIFI) != 0);
     if (!lm_setting(ui, S_SOUND)) {                   /* muted speaker */
-        x -= 8;
-        lm_box(g, x, y + 2, 2, 3);
-        lm_line(g, x + 2, y + 2, x + 4, y);
-        lm_line(g, x + 2, y + 4, x + 4, y + 6);
-        lm_vline(g, x + 4, y + 1, 5);
-        lm_gfx_mode(g, LM_XOR);
-        lm_line(g, x + 2, y, x + 6, y + 6);
-        lm_gfx_mode(g, LM_SET);
+        x -= 16;
+        lm_box(g, x, y + 5, 3, 4);
+        lm_line(g, x + 3, y + 5, x + 6, y + 2);
+        lm_line(g, x + 3, y + 8, x + 6, y + 11);
+        lm_vline(g, x + 6, y + 2, 10);
+        lm_line(g, x + 9, y + 3, x + 13, y + 10);
+        lm_line(g, x + 9, y + 10, x + 13, y + 3);
     }
 }

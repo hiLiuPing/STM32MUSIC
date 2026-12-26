@@ -7,11 +7,8 @@
 #include "lm_math.h"
 #include "lm_widgets.h"
 
-#define LOGO_H 23.f                  /* logisoso22 cap height */
-#define TAG_Y  (3.f + LOGO_H + 4.f)
-#define ROW0   (TAG_Y + 11.f)
-#define ROW_H 11.f
-#define STEP 12.f
+#define ROW_H 26.f
+#define STEP 26.f
 #define NROWS 7
 
 typedef struct {
@@ -26,8 +23,8 @@ static void row(lm_ui_t *ui, int i, const char **k, char *v, int n)
     *k = keys[i];
     uint32_t up = ui->ms / 1000;
     switch (i) {
-    case 0: snprintf(v, (size_t)n, "SSD1306"); break;
-    case 1: snprintf(v, (size_t)n, "1-bit 1KB"); break;
+    case 0: snprintf(v, (size_t)n, "ST7305"); break;
+    case 1: snprintf(v, (size_t)n, "1-bit 8KB"); break;
     case 2: snprintf(v, (size_t)n, "%d FPS", lm_roundi(ui->fps)); break;
     case 3: snprintf(v, (size_t)n, "2nd-order"); break;
     case 4: snprintf(v, (size_t)n, "%02u:%02u", (unsigned)(up / 60 % 100), (unsigned)(up % 60)); break;
@@ -36,7 +33,19 @@ static void row(lm_ui_t *ui, int i, const char **k, char *v, int n)
     }
 }
 
-static float max_scroll(void) { return ROW0 + NROWS * ROW_H + 2 - LM_H; }
+static float layout(lm_gfx_t *g, float *logo_h, float *tag_y)
+{
+    lm_font(g, LM_FONT_LOGO);
+    *logo_h = (float)lm_font_h(g);
+    *tag_y = 8.f + *logo_h + 2.f;
+    return *tag_y + 10.f + 14.f;
+}
+
+static float max_scroll(lm_gfx_t *g)
+{
+    float lh, ty, r0 = layout(g, &lh, &ty);
+    return r0 + (float)NROWS * ROW_H + 4 - LM_H;
+}
 
 static void enter(lm_page_t *p)
 {
@@ -49,10 +58,11 @@ static bool key(lm_page_t *p, lm_event_t e)
 {
     about_t *a = (about_t *)p;
     if ((e.key == LM_KEY_PREV || e.key == LM_KEY_NEXT) && lm_ev_step(e)) {
+        float ms = max_scroll(&p->ui->gfx);
         float d = e.key == LM_KEY_PREV ? -1.f : 1.f, n = a->target + d * STEP;
-        if (n < 0 || n > max_scroll()) {
-            n = lm_clampf(n, 0, max_scroll());
-            lm_spring_kick(&a->scroll, d * 110.f);         /* rubber band */
+        if (n < 0 || n > ms) {
+            n = lm_clampf(n, 0, ms);
+            lm_spring_kick(&a->scroll, d * 140.f);          /* rubber band */
             lm_haptic(p->ui);
         }
         a->target = n;
@@ -68,42 +78,42 @@ static void render(lm_page_t *p, lm_gfx_t *g)
 {
     about_t *a = (about_t *)p;
     float age = p->age;
+    float lh, tag_y, r0 = layout(g, &lh, &tag_y);
     lm_gfx_off_push(g, 0, -a->scroll.value);
     lm_font(g, LM_FONT_LOGO);
-    /* caps-only wordmark: its visual height is the ascent, not ascent+descent */
-    float lw = (float)lm_text_w(g, "LUMEN"), lx = LM_W / 2.f - lw / 2, fh = LOGO_H;
-    float ly = 3 - 20 * (1 - lm_curve(LM_CURVE_OVERSHOOT, (age - 0.1f) / 0.5f));
+    float lw = (float)lm_text_w(g, "LUMEN"), lx = LM_W / 2.f - lw / 2;
+    float ly = 8 - 46 * (1 - lm_curve(LM_CURVE_OVERSHOOT, (age - 0.1f) / 0.5f));
     lm_text(g, lx, ly, "LUMEN");
     float ph = age - 0.8f;
     if (ph > 0) {
         ph -= 3.2f * floorf(ph / 3.2f);
         if (ph < 0.6f) {                               /* periodic shine */
-            float cx = lm_lerpf(lx - 14, lx + lw + 14, lm_curve(LM_CURVE_INOUT, ph / 0.6f));
-            lm_gfx_clip_push(g, 0, ly, LM_W, fh);
+            float cx = lm_lerpf(lx - 30, lx + lw + 30, lm_curve(LM_CURVE_INOUT, ph / 0.6f));
+            lm_gfx_clip_push(g, 0, ly, LM_W, lh);
             lm_gfx_mode(g, LM_CLEAR);
-            for (int k = 0; k < 4; k++) lm_line(g, cx + k - 7, ly + fh, cx + k + 7, ly);
+            for (int k = 0; k < 8; k++) lm_line(g, cx + k - 14, ly + lh, cx + k + 14, ly);
             lm_gfx_mode(g, LM_SET);
             lm_gfx_clip_pop(g);
         }
     }
     lm_font(g, LM_FONT_TINY);
-    lm_text_center(g, LM_W / 2.f, TAG_Y, "V1.0  C / U8G2 PORT");
+    lm_text_center(g, LM_W / 2.f, tag_y, "V1.0  ST7305 / U8G2 PORT");
     for (int i = 0; i < NROWS; i++) {
         const char *k;
         char v[16];
         row(p->ui, i, &k, v, sizeof(v));
-        float y = ROW0 + (float)i * ROW_H;
+        float y = r0 + (float)i * ROW_H;
         float t = lm_clamp01((age - 0.35f - (float)i * 0.08f) / 0.35f);
         size_t n = (size_t)((float)strlen(v) * t);
         v[n] = 0;
         lm_font(g, LM_FONT_UI);
-        lm_text(g, 4, y, k);
-        lm_text_right(g, LM_W - 7, y, v);
-        if (t < 1) lm_box(g, LM_W - 6, y, 3, 7);
-        lm_dotted_hline(g, 4, y + 9, LM_W - 11, 3);
+        lm_text(g, 14, y, k);
+        lm_text_right(g, LM_W - 28, y, v);
+        if (t < 1) lm_box(g, LM_W - 26, y, 4, 15);
+        lm_dotted_hline(g, 14, y + 21, LM_W - 32, 5);
     }
     lm_gfx_off_pop(g);
-    lm_draw_scrollbar(g, LM_W - 3, 2, LM_H - 4, a->scroll.value, LM_H, LM_H + max_scroll());
+    lm_draw_scrollbar(g, LM_W - 12, 8, LM_H - 16, a->scroll.value, LM_H, LM_H + max_scroll(g));
 }
 
 static const lm_spring_t *probe(lm_page_t *p, const char **label)

@@ -440,7 +440,7 @@ static void post_invert(lm_ui_t *ui, uint8_t *buf)
         return;
     }
     float p = lm_tween_value(&ui->inv_tw);
-    float R = sqrtf(64.f * 64.f + 32.f * 32.f) + 2.f;
+    float R = sqrtf((LM_W / 2.f) * (LM_W / 2.f) + (LM_H / 2.f) * (LM_H / 2.f)) + 2.f;
     float r = p * R, r2 = r + 2.5f;
     bool ring = p < 0.98f;
     for (int y = 0; y < LM_H; y++) {

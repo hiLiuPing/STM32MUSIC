@@ -40,7 +40,7 @@ static void enter(lm_page_t *p)
     lm_spring_init(&m->slide, LM_MOTION_CAROUSEL, 0, 40);
     for (int i = 0; i < 3; i++) lm_spring_init(&m->flash[i], LM_MOTION_PRESS, 0, 4);
     for (int i = 0; i < NB; i++) { lm_spring_init(&m->bars[i], LM_MOTION_VU_ATTACK, 0, 16); m->peaks[i] = m->peak_v[i] = 0; }
-    lm_marquee_init(&m->title, LM_FONT_UI, TRACKS[0].title, 78);
+    lm_marquee_init(&m->title, LM_FONT_UI, TRACKS[0].title, 224);
     m->rng.s = 7;
     m->probe_s = &m->morph;
     m->probe_l = "play/pause morph  toggle";
@@ -139,23 +139,23 @@ static void disc(music_t *m, lm_gfx_t *g, float cx, float cy, float r)
 /* play triangle's halves slide/stretch into the two pause bars */
 static void play_pause(lm_gfx_t *g, float cx, float cy, float mo, float flash)
 {
-    float s = 1 + 0.25f * flash, h = 4.5f * s, k = lm_clampf(mo, -0.2f, 1.2f);
-    float l[8] = { cx - 3.5f * s, cy - h, lm_lerpf(cx + 0.25f, cx - 1.f * s, k), lm_lerpf(cy - h / 2, cy - h, k),
-                   lm_lerpf(cx + 0.25f, cx - 1.f * s, k), lm_lerpf(cy + h / 2, cy + h, k), cx - 3.5f * s, cy + h };
-    float r[8] = { lm_lerpf(cx - 0.25f, cx + 1.f * s, k), lm_lerpf(cy - h / 2, cy - h, k),
-                   lm_lerpf(cx + 4.5f * s, cx + 3.5f * s, k), lm_lerpf(cy, cy - h, k),
-                   lm_lerpf(cx + 4.5f * s, cx + 3.5f * s, k), lm_lerpf(cy, cy + h, k),
-                   lm_lerpf(cx - 0.25f, cx + 1.f * s, k), lm_lerpf(cy + h / 2, cy + h, k) };
+    float s = 1 + 0.25f * flash, h = 10.f * s, k = lm_clampf(mo, -0.2f, 1.2f);
+    float l[8] = { cx - 7.f * s, cy - h, lm_lerpf(cx + 0.5f, cx - 2.f * s, k), lm_lerpf(cy - h / 2, cy - h, k),
+                   lm_lerpf(cx + 0.5f, cx - 2.f * s, k), lm_lerpf(cy + h / 2, cy + h, k), cx - 7.f * s, cy + h };
+    float r[8] = { lm_lerpf(cx - 0.5f, cx + 2.f * s, k), lm_lerpf(cy - h / 2, cy - h, k),
+                   lm_lerpf(cx + 9.f * s, cx + 7.f * s, k), lm_lerpf(cy, cy - h, k),
+                   lm_lerpf(cx + 9.f * s, cx + 7.f * s, k), lm_lerpf(cy, cy + h, k),
+                   lm_lerpf(cx - 0.5f, cx + 2.f * s, k), lm_lerpf(cy + h / 2, cy + h, k) };
     lm_poly(g, l, 4);
     lm_poly(g, r, 4);
 }
 
 static void skip(lm_gfx_t *g, float cx, float cy, float d, float flash)
 {
-    float s = 1 + 0.35f * flash, dx = d * 1.5f * flash;
+    float s = 1 + 0.35f * flash, dx = d * 3.f * flash;
     for (int k = 0; k < 2; k++) {
-        float ox = cx + dx + d * ((float)k * 3 - 1.5f) * s;
-        float t[6] = { ox - d * 1.5f * s, cy - 2.5f * s, ox + d * 2 * s, cy, ox - d * 1.5f * s, cy + 2.5f * s };
+        float ox = cx + dx + d * ((float)k * 6.f - 3.f) * s;
+        float t[6] = { ox - d * 3.f * s, cy - 5.f * s, ox + d * 4.f * s, cy, ox - d * 3.f * s, cy + 5.f * s };
         lm_poly(g, t, 3);
     }
 }
@@ -164,45 +164,45 @@ static void render(lm_page_t *p, lm_gfx_t *g)
 {
     music_t *m = (music_t *)p;
     const track_t *t = &TRACKS[m->idx];
-    const float cx = 22, cy = 24, r = 18;
+    const float cx = 74, cy = 70, r = 44;
     disc(m, g, cx, cy, r);
-    skip(g, cx - 13, 55, -1, m->flash[0].value);
-    play_pause(g, cx, 55, m->morph.value, m->flash[1].value);
-    skip(g, cx + 13, 55, 1, m->flash[2].value);
+    skip(g, cx - 32, 140, -1, m->flash[0].value);
+    play_pause(g, cx, 140, m->morph.value, m->flash[1].value);
+    skip(g, cx + 32, 140, 1, m->flash[2].value);
 
-    const float rx = 48;
+    const float rx = 146;
     float sl = m->slide.value;
-    lm_gfx_clip_push(g, rx, 0, LM_W - rx, 22);
-    lm_gfx_off_push(g, sl * 40.f * (float)m->dir, 0);
-    lm_marquee_draw(&m->title, g, rx, 2);
+    lm_gfx_clip_push(g, rx, 10, LM_W - rx - 8, 46);
+    lm_gfx_off_push(g, sl * 80.f * (float)m->dir, 0);
+    lm_marquee_draw(&m->title, g, rx, 12);
     lm_font(g, LM_FONT_TINY);
-    lm_text(g, rx, 13, t->artist);
+    lm_text(g, rx, 36, t->artist);
     lm_gfx_off_pop(g);
     if (m->prev_idx >= 0 && sl > 0.01f) {
-        lm_gfx_off_push(g, (sl - 1) * 40.f * (float)m->dir, 0);
+        lm_gfx_off_push(g, (sl - 1) * 80.f * (float)m->dir, 0);
         lm_font(g, LM_FONT_UI);
-        lm_text(g, rx, 2, TRACKS[m->prev_idx].title);
+        lm_text(g, rx, 12, TRACKS[m->prev_idx].title);
         lm_gfx_off_pop(g);
     }
     lm_gfx_clip_pop(g);
 
-    const float base = 42, bw = 5;
+    const float base = 122, bw = 17, maxh = 44;
     for (int i = 0; i < NB; i++) {
-        int h = lm_roundi(lm_clampf(m->bars[i].value, 0, 1.1f) * 16);
+        int h = lm_roundi(lm_clampf(m->bars[i].value, 0, 1.1f) * maxh);
         float x = rx + (float)i * bw;
-        if (h > 0) lm_box(g, x, base - (float)h, bw - 1, (float)h);
-        lm_hline(g, x, base - (float)lm_roundi(m->peaks[i] * 16) - 2, bw - 1);
+        if (h > 0) lm_box(g, x, base - (float)h, bw - 3, (float)h);
+        lm_hline(g, x, base - (float)lm_roundi(m->peaks[i] * maxh) - 3, bw - 3);
     }
-    const float py = 47;
-    lm_hline(g, rx, py + 1, LM_W - rx - 2);
-    float px = rx + (LM_W - rx - 2) * m->pos / (float)t->dur;
-    lm_box(g, rx, py, px - rx, 3);
-    lm_disc(g, px, py + 1.5f, 2.2f);
+    const float py = 140;
+    lm_hline(g, rx, py + 2, LM_W - rx - 14);
+    float px = rx + (LM_W - rx - 14) * m->pos / (float)t->dur;
+    lm_box(g, rx, py, px - rx, 5);
+    lm_disc(g, px, py + 2, 4.f);
     int e = (int)m->pos, rem = t->dur - e;
     char b[24];
     lm_font(g, LM_FONT_TINY);
-    snprintf(b, sizeof(b), "%d:%02d", e / 60, e % 60);   lm_text(g, rx, 53, b);
-    snprintf(b, sizeof(b), "-%d:%02d", rem / 60, rem % 60); lm_text_right(g, LM_W - 2, 53, b);
+    snprintf(b, sizeof(b), "%d:%02d", e / 60, e % 60);   lm_text(g, rx, 150, b);
+    snprintf(b, sizeof(b), "-%d:%02d", rem / 60, rem % 60); lm_text_right(g, LM_W - 12, 150, b);
 }
 
 static const lm_spring_t *probe(lm_page_t *p, const char **label)

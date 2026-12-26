@@ -564,6 +564,29 @@ static void logical_to_landscape(int16_t x, int16_t y, int16_t *lx, int16_t *ly)
     *ly = y;
 }
 
+/* 384x168 横屏 1bpp -> 面板显存（4列x2行打包）。rotation 0 专用。 */
+void ST7305_BlitMono1Fast(const uint8_t *pixels, uint16_t stride_bytes) {
+    if ((pixels == NULL) || (stride_bytes < (ST7305_LANDSCAPE_WIDTH / 8U))) {
+        return;
+    }
+    for (uint16_t r = 0; r < ST7305_DATA_HEIGHT; ++r) {
+        const uint8_t sh = (uint8_t)(6U - 2U * (r & 3U));
+        /* 输入行主序：pixels[ly * stride + (lx >> 3)]，
+         * 同一字节内 lx=2r / 2r+1 对应 bit(sh+1) / bit(sh)，列字节为 r>>2。 */
+        const uint8_t *colbase = pixels + (uint32_t)(r >> 2);
+        uint8_t *dst = s_display_buffer + (uint32_t)r * ST7305_DATA_WIDTH;
+        for (uint16_t g = 0; g < ST7305_DATA_WIDTH; ++g) {
+            const uint16_t ly = (uint16_t)(ST7305_LANDSCAPE_HEIGHT - 1U - 4U * g);
+            const uint8_t p0 = (uint8_t)((colbase[(uint32_t)ly * stride_bytes] >> sh) & 3U);
+            const uint8_t p1 = (uint8_t)((colbase[(uint32_t)(ly - 1U) * stride_bytes] >> sh) & 3U);
+            const uint8_t p2 = (uint8_t)((colbase[(uint32_t)(ly - 2U) * stride_bytes] >> sh) & 3U);
+            const uint8_t p3 = (uint8_t)((colbase[(uint32_t)(ly - 3U) * stride_bytes] >> sh) & 3U);
+            dst[g] = (uint8_t)((p0 << 6) | (p1 << 4) | (p2 << 2) | p3);
+        }
+    }
+    s_pending_region_valid = false;
+}
+
 void ST7305_DrawPixel(int16_t x, int16_t y, uint16_t color) {
     if ((x >= 0) && (x < ST7305_GetWidth()) && (y >= 0) && (y < ST7305_GetHeight())) {
         int16_t lx, ly;

@@ -6,9 +6,9 @@
 #include "lm_fonts.h"
 #include "lm_math.h"
 
-#define ROW_H 12
-#define TOP   13
-#define VIS   4
+#define ROW_H 27
+#define TOP   26
+#define VIS   5
 
 static lm_menu_t *M(lm_page_t *p) { return (lm_menu_t *)p; }
 
@@ -31,7 +31,7 @@ static float label_w(lm_menu_t *m, int i)
 {
     lm_gfx_t *g = &m->base.ui->gfx;
     lm_font(g, LM_FONT_UI);
-    return (float)lm_text_w(g, m->items[i].label) + 9.f;
+    return (float)lm_text_w(g, m->items[i].label) + 12.f;
 }
 
 static void counter_text(lm_menu_t *m, char *b) { snprintf(b, 8, "%d/%d", m->sel + 1, m->n); }
@@ -48,7 +48,7 @@ static void menu_enter(lm_page_t *p)
     lm_spring_init(&m->cur_w, LM_MOTION_SNAPPY, 0, 1);
     lm_spring_set(&m->cur_w, label_w(m, 0));
     lm_spring_init(&m->scroll, LM_MOTION_SMOOTH, 0, ROW_H);
-    lm_spring_init(&m->press, LM_MOTION_PRESS, 0, 6);
+    lm_spring_init(&m->press, LM_MOTION_PRESS, 0, 10);
     char b[8]; counter_text(m, b);
     lm_roll_init(&m->counter, LM_FONT_TINY, b, 0.3f, 0.04f);
     for (int i = 0; i < m->n; i++) {
@@ -159,14 +159,14 @@ static void widget(lm_menu_t *m, lm_gfx_t *g, int i, float ry)
 {
     const lm_menu_item_t *it = &m->items[i];
     lm_menu_row_t *r = &m->row[i];
-    const float rx = LM_W - 7;
+    const float rx = LM_W - 14;
     if (it->kind == LM_MI_TOGGLE) {
-        if (r->busy > 0) lm_draw_spinner(g, rx - 7, ry + 4.5f, 4.5f, m->base.age, 1.8f);
-        else lm_draw_toggle(g, rx - 15, ry + 1, r->sw.value, r->sw.vel);
+        if (r->busy > 0) lm_draw_spinner(g, rx - 16, ry + 13, 8, m->base.age, 2.4f);
+        else lm_draw_toggle(g, rx - 30, ry + 5, r->sw.value, r->sw.vel);
     } else if (it->kind == LM_MI_OPTION || it->kind == LM_MI_SHEET) {
-        lm_roll_draw(&r->val, g, rx - (float)lm_roll_width(&r->val, g), ry + 1);
+        lm_roll_draw(&r->val, g, rx - (float)lm_roll_width(&r->val, g), ry + 5);
     } else if (it->kind == LM_MI_SUBMENU) {
-        lm_draw_chevron(g, rx - 2, ry + 5, true, 2);
+        lm_draw_chevron(g, rx - 6, ry + 14, true, 4);
     }
 }
 
@@ -174,26 +174,26 @@ static void menu_render(lm_page_t *p, lm_gfx_t *g)
 {
     lm_menu_t *m = M(p);
     /* title bar */
-    lm_draw_chevron(g, 3, 5, false, 2);
+    lm_draw_chevron(g, 6, 14, false, 3);
     lm_font(g, LM_FONT_UI);
-    lm_text(g, 10, 1, p->title);
-    lm_roll_draw(&m->counter, g, LM_W - 3 - (float)lm_roll_width(&m->counter, g), 3);
-    lm_dotted_hline(g, 0, 11, LM_W, 2);
+    lm_text(g, 24, 4, p->title);
+    lm_roll_draw(&m->counter, g, LM_W - 12 - (float)lm_roll_width(&m->counter, g), 9);
+    lm_dotted_hline(g, 0, 24, LM_W, 3);
 
     float sc = m->scroll.value;
-    lm_gfx_clip_push(g, 0, 12, LM_W, LM_H - 12);
+    lm_gfx_clip_push(g, 0, 25, LM_W, LM_H - 25);
     for (int i = 0; i < m->n; i++) {
         float ry = TOP + ((float)i - sc) * ROW_H;
         if (ry < -ROW_H || ry > LM_H) continue;
         /* staggered entrance: slide in from the right and fade up */
         float e = lm_curve(LM_CURVE_DECEL, (p->age - 0.08f - (float)(i - m->top) * 0.055f) / 0.42f);
-        float dx = (1 - e) * 28.f;
+        float dx = (1 - e) * 48.f;
         /* focus indent follows the cursor output continuously */
         float ind = 2.f * lm_clamp01(1.f - lm_absf(m->cur.value - (float)i));
         lm_gfx_alpha(g, lm_clamp01(e * 1.3f));
         lm_gfx_off_push(g, dx, 0);
         lm_font(g, LM_FONT_UI);
-        lm_text(g, 6 + ind, ry + 1, m->items[i].label);
+        lm_text(g, 12 + ind, ry + 5, m->items[i].label);
         widget(m, g, i, ry);
         lm_gfx_off_pop(g);
         lm_gfx_alpha(g, 1.f);
@@ -201,24 +201,24 @@ static void menu_render(lm_page_t *p, lm_gfx_t *g)
     /* jelly cursor: XOR pill spanning trailing..leading edge */
     float pr = m->press.value;
     float a = lm_minf(m->cur.value, m->trail.value), b = lm_maxf(m->cur.value, m->trail.value);
-    float ya = TOP + (a - sc) * ROW_H, yb = TOP + (b - sc) * ROW_H + ROW_H - 1;
+    float ya = TOP + (a - sc) * ROW_H, yb = TOP + (b - sc) * ROW_H + ROW_H - 4;
     const float cap = ROW_H * 2.2f;                /* long wrap rides stay compact */
     if (yb - ya > cap) {
         if (m->cur.value > m->trail.value) ya = yb - cap; else yb = ya + cap;
     }
     lm_gfx_mode(g, LM_XOR);
-    lm_rbox(g, 2 + 1.5f * pr, ya + 0.5f * pr, lm_maxf(0, m->cur_w.value - 3 * pr), yb - ya - pr, 3);
+    lm_rbox(g, 6 + 2.5f * pr, ya + 0.5f * pr, lm_maxf(0, m->cur_w.value + 4 - 5 * pr), yb - ya - pr, 7);
     lm_gfx_mode(g, LM_SET);
     lm_gfx_clip_pop(g);
-    lm_draw_scrollbar(g, LM_W - 3, 13, LM_H - 14, sc, VIS, (float)m->n);
+    lm_draw_scrollbar(g, LM_W - 10, 28, LM_H - 32, sc, VIS, (float)m->n);
 }
 
 void lm_menu_focus(lm_menu_t *m, float r[4])
 {
-    r[0] = 2;
+    r[0] = 6;
     r[1] = TOP + (m->cur.value - m->scroll.value) * ROW_H;
-    r[2] = label_w(m, m->sel);
-    r[3] = ROW_H - 1;
+    r[2] = label_w(m, m->sel) + 4;
+    r[3] = ROW_H - 4;
 }
 
 static void menu_focus(lm_page_t *p, float r[4]) { lm_menu_focus(M(p), r); }

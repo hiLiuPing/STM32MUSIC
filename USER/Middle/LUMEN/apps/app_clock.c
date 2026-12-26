@@ -32,7 +32,7 @@ static void enter(lm_page_t *p)
     char b[3];
     c->face = 0;
     lm_spring_init(&c->pager, LM_MOTION_CAROUSEL, 0, LM_W);
-    lm_spring_init(&c->hint, LM_MOTION_BOUNCY, 0, 2);
+    lm_spring_init(&c->hint, LM_MOTION_BOUNCY, 0, 3);
     two(b, n.hour); lm_roll_init(&c->hh, LM_FONT_BIG, b, 0.55f, 0.09f);
     two(b, n.min);  lm_roll_init(&c->mm, LM_FONT_BIG, b, 0.55f, 0.09f);
     two(b, n.sec);  lm_roll_init(&c->ss, LM_FONT_MID, b, 0.32f, 0.05f);
@@ -94,15 +94,18 @@ static void update(lm_page_t *p, float dt)
 /* HH:MM (+ small trailing field), centred; returns x after the big part */
 static float big_time(lm_gfx_t *g, lm_roll_t *a, lm_roll_t *b, float y, float colon, float extra)
 {
-    float wa = (float)lm_roll_width(a, g), wb = (float)lm_roll_width(b, g), cw = 8;
+    float wa = (float)lm_roll_width(a, g), wb = (float)lm_roll_width(b, g);
     lm_font(g, LM_FONT_BIG);
     float bh = (float)lm_font_h(g);
+    float cw = bh * 0.30f;
     float x = LM_W / 2.f - (wa + cw + wb + extra) / 2.f;
     lm_roll_draw(a, g, x, y);
     float cx = x + wa + cw / 2;
+    float ds = bh * 0.115f;
+    if (ds < 4) ds = 4;
     lm_gfx_alpha(g, colon);
-    lm_rbox(g, cx - 2, y + bh * 0.28f - 2, 4, 4, 1);   /* square dots match logisoso */
-    lm_rbox(g, cx - 2, y + bh * 0.70f - 2, 4, 4, 1);
+    lm_rbox(g, cx - ds / 2, y + bh * 0.28f - ds / 2, ds, ds, 1);   /* square dots match logisoso */
+    lm_rbox(g, cx - ds / 2, y + bh * 0.70f - ds / 2, ds, ds, 1);
     lm_gfx_alpha(g, 1);
     lm_roll_draw(b, g, x + wa + cw, y);
     return x + wa + cw + wb;
@@ -114,49 +117,53 @@ static void face_clock(clock_t_ *c, lm_gfx_t *g)
     char date[16];
     snprintf(date, sizeof(date), "%s %02d %s", DAYS[n.wday % 7], n.day, MONTHS[(n.month + 11) % 12]);
     lm_font(g, LM_FONT_TINY);
-    lm_text_center(g, LM_W / 2.f, 3, date);
+    lm_text_center(g, LM_W / 2.f, 6, date);
     float frac = (float)n.ms / 1000.f;
     float colon = 0.25f + 0.75f * (0.5f + 0.5f * lm_cosf(frac * LM_TAU));
     lm_font(g, LM_FONT_MID);
-    float extra = (float)lm_text_w(g, "00") + 3;
-    const float y = 13;
+    float extra = (float)lm_text_w(g, "00") + 4;
+    const float y = 26;
     float ex = big_time(g, &c->hh, &c->mm, y, colon, extra);
     lm_font(g, LM_FONT_BIG);
     float bh = (float)lm_font_h(g);
     lm_font(g, LM_FONT_MID);
-    lm_roll_draw(&c->ss, g, ex + 3, y + bh - (float)lm_font_h(g));
+    lm_roll_draw(&c->ss, g, ex + 4, y + bh - (float)lm_font_h(g));
     /* seconds ruler: passed ticks tall, the live one grows with overshoot */
     float sec = (float)n.sec + frac;
-    const float x0 = LM_W / 2.f - 59;
+    const float x0 = LM_W / 2.f - 120.f;
+    const float base = 138;
     for (int i = 0; i < 60; i++) {
         float h;
-        if (i < (int)sec) h = i % 5 ? 3.f : 5.f;
-        else if (i == (int)sec) h = 1 + lm_curve(LM_CURVE_OVERSHOOT, sec - (float)i) * (i % 5 ? 2.f : 4.f);
-        else h = i % 5 ? 1.f : 2.f;
-        lm_vline(g, x0 + (float)i * 2, 56 - (float)lm_roundi(h), (float)lm_roundi(h));
+        if (i < (int)sec) h = i % 5 ? 5.f : 9.f;
+        else if (i == (int)sec) h = 1 + lm_curve(LM_CURVE_OVERSHOOT, sec - (float)i) * (i % 5 ? 5.f : 9.f);
+        else h = i % 5 ? 2.f : 4.f;
+        lm_vline(g, x0 + (float)i * 4, base - (float)lm_roundi(h), (float)lm_roundi(h));
     }
 }
 
 static void face_stopwatch(clock_t_ *c, lm_gfx_t *g)
 {
     lm_font(g, LM_FONT_TINY);
-    lm_text_center(g, LM_W / 2.f, 3, "STOPWATCH");
+    lm_text_center(g, LM_W / 2.f, 6, "STOPWATCH");
     lm_font(g, LM_FONT_MID);
-    float extra = (float)lm_text_w(g, "00") + 3;
-    const float y = 13;
+    float extra = (float)lm_text_w(g, "00") + 4;
+    const float y = 26;
     float ex = big_time(g, &c->sw_m, &c->sw_s, y, 1.f, extra);
     char cs[4];
     two(cs, (int)((c->sw_t - (float)(int)c->sw_t) * 100.f));
     lm_font(g, LM_FONT_BIG);
     float bh = (float)lm_font_h(g);
     lm_font(g, LM_FONT_MID);
-    lm_text(g, ex + 3, y + bh - (float)lm_font_h(g), cs);
-    const float cx = LM_W / 2.f - 34, cy = 51.5f;
-    if (c->running) lm_disc(g, cx, cy, 2.2f + 0.6f * lm_sinf(c->base.age * 8));
-    else lm_ring(g, cx, cy, 2.6f, 1.f);
+    lm_text(g, ex + 4, y + bh - (float)lm_font_h(g), cs);
     const char *hint = c->running ? "OK PAUSE" : c->sw_t > 0 ? "OK RESUME  DOWN RESET" : "OK START";
     lm_font(g, LM_FONT_TINY);
-    lm_text(g, cx + 6, 49 - 2 * c->hint.value, hint);
+    float bob = -3.f * c->hint.value;
+    float hw = (float)lm_text_w(g, hint);
+    float gx = LM_W / 2.f - (hw + 18.f) / 2.f;
+    const float cy = 132 + bob;
+    if (c->running) lm_disc(g, gx + 6, cy, 4.f + 1.f * lm_sinf(c->base.age * 8));
+    else lm_ring(g, gx + 6, cy, 5.f, 2.f);
+    lm_text(g, gx + 18, cy - 5, hint);
 }
 
 static void render(lm_page_t *p, lm_gfx_t *g)
@@ -165,8 +172,8 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     float off = -c->pager.value * LM_W;
     lm_gfx_off_push(g, off, 0);      face_clock(c, g);     lm_gfx_off_pop(g);
     lm_gfx_off_push(g, off + LM_W, 0); face_stopwatch(c, g); lm_gfx_off_pop(g);
-    for (int i = 0; i < 2; i++) lm_pixel(g, LM_W / 2.f - 3 + (float)i * 6, 62);
-    lm_rbox(g, LM_W / 2.f - 3 + c->pager.value * 6 - 1.5f + 0.5f, 61, 4, 3, 1);
+    for (int i = 0; i < 2; i++) lm_box(g, LM_W / 2.f - 11 + (float)i * 16, 157, 4, 4);
+    lm_rbox(g, LM_W / 2.f - 8 + c->pager.value * 16 - 8, 154, 16, 8, 4);
 }
 
 static const lm_spring_t *probe(lm_page_t *p, const char **label)

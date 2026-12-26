@@ -13,10 +13,10 @@
 #endif
 
 /* ---- panel ----------------------------------------------------------- */
-#define LM_W        128
-#define LM_H        64
-#define LM_PAGES    (LM_H / 8)
-#define LM_FB_BYTES (LM_W * LM_PAGES)          /* 1024: SSD1306 page format */
+#define LM_W        384
+#define LM_H        168
+#define LM_PAGES    (LM_H / 8)                 /* 21 pages of 8 px        */
+#define LM_FB_BYTES (LM_W * LM_PAGES)          /* 8064: 1-bit page format */
 
 /* ---- containers (all static, no malloc) ------------------------------ */
 #ifndef LM_MAX_STACK
@@ -38,7 +38,7 @@
 #define LM_MENU_MAX_ITEMS 10
 #endif
 #ifndef LM_ROLL_MAX
-#define LM_ROLL_MAX       8      /* chars per rolling-text widget          */
+#define LM_ROLL_MAX       12     /* chars per rolling-text widget          */
 #endif
 
 /* ---- input timing (ms) ----------------------------------------------- */

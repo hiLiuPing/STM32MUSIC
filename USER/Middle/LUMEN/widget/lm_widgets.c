@@ -94,7 +94,7 @@ int lm_roll_draw(lm_roll_t *r, lm_gfx_t *g, float x, float y)
 /* ---------------------------------------------------------------- marquee */
 void lm_marquee_init(lm_marquee_t *m, const uint8_t *font, const char *text, float width)
 {
-    m->font = font; m->width = width; m->speed = 22.f; m->hold = 1.2f; m->gap = 18.f;
+    m->font = font; m->width = width; m->speed = 42.f; m->hold = 1.4f; m->gap = 30.f;
     lm_marquee_set(m, text);
 }
 
@@ -121,21 +121,21 @@ void lm_marquee_draw(lm_marquee_t *m, lm_gfx_t *g, float x, float y)
 /* ---------------------------------------------------------------- toggle */
 void lm_draw_toggle(lm_gfx_t *g, float x, float y, float p, float vel)
 {
-    const float w = 15, h = 9;
+    const float w = 30, h = 16;
     float pc = lm_clamp01(p);
     lm_gfx_mode(g, LM_SET);
-    lm_rframe(g, x, y, w, h, 4);
-    float kx = x + 4.5f + 6.f * p, cy = y + 4.5f;
-    if (pc > 0.04f) lm_rbox(g, x + 1, y + 1, kx - x, h - 2, 3);
+    lm_rframe(g, x, y, w, h, 8);
+    float kx = x + 9 + 12.f * p, cy = y + 8;
+    if (pc > 0.04f) lm_rbox(g, x + 2, y + 2, kx - x, h - 4, 6);
     /* squash & stretch: the knob becomes a capsule trailing its motion */
-    float tail = lm_clampf(-vel * 6.f / 60.f * 1.4f, -3.f, 3.f);
+    float tail = lm_clampf(-vel * 12.f / 60.f * 1.4f, -5.f, 5.f);
     lm_gfx_mode(g, LM_CLEAR);
-    if (lm_absf(tail) > 0.4f) lm_capsule(g, kx, cy, kx + tail, cy, 6.f);
-    lm_disc(g, kx, cy, 3.2f);
+    if (lm_absf(tail) > 0.6f) lm_capsule(g, kx, cy, kx + tail, cy, 10.f);
+    lm_disc(g, kx, cy, 5.5f);
     lm_gfx_mode(g, LM_SET);
-    float core = 2.3f * (1 - pc);
-    if (core > 0.6f) {
-        if (lm_absf(tail) > 0.4f) lm_capsule(g, kx, cy, kx + tail * 0.7f, cy, core * 2);
+    float core = 4.f * (1 - pc);
+    if (core > 1.f) {
+        if (lm_absf(tail) > 0.6f) lm_capsule(g, kx, cy, kx + tail * 0.7f, cy, core * 2);
         lm_disc(g, kx, cy, core);
     }
 }
@@ -152,13 +152,13 @@ void lm_draw_spinner(lm_gfx_t *g, float cx, float cy, float r, float t, float th
 void lm_draw_scrollbar(lm_gfx_t *g, float x, float y, float h, float pos, float visible, float total)
 {
     if (total <= visible) return;
-    lm_dotted_vline(g, x + 1, y, h, 2);
-    float th = lm_maxf(6.f, h * visible / total);
+    lm_dotted_vline(g, x + 2, y, h, 3);
+    float th = lm_maxf(12.f, h * visible / total);
     float ty = y + (h - th) * lm_clampf(pos / lm_maxf(1.f, total - visible), -0.3f, 1.3f);
     if (ty < y) { th -= (y - ty); ty = y; }          /* rubber band compresses */
     if (ty + th > y + h) th = y + h - ty;
-    th = lm_maxf(3.f, th);
-    lm_rbox(g, x, ty, 3, th, 1);
+    th = lm_maxf(6.f, th);
+    lm_rbox(g, x, ty, 5, th, 2);
 }
 
 void lm_draw_chevron(lm_gfx_t *g, float x, float cy, bool right, int s)
@@ -172,17 +172,17 @@ void lm_draw_chevron(lm_gfx_t *g, float x, float cy, bool right, int s)
 
 void lm_draw_battery(lm_gfx_t *g, float x, float y, float level)
 {
-    lm_frame(g, x, y, 11, 6);
-    lm_vline(g, x + 11, y + 2, 2);
-    lm_box(g, x + 2, y + 2, (float)lm_roundi(7 * level), 2);
+    lm_frame(g, x, y, 18, 10);
+    lm_box(g, x + 18, y + 3, 2, 4);
+    lm_box(g, x + 2, y + 2, (float)lm_roundi(14 * level), 6);
 }
 
 void lm_draw_wifi(lm_gfx_t *g, float x, float cy, bool on)
 {
-    lm_pixel(g, x + 3, cy + 2);
-    if (!on) { lm_line(g, x + 1, cy - 2, x + 5, cy + 2); return; }
-    lm_hline(g, x + 2, cy, 3);
-    lm_pixel(g, x + 1, cy + 1); lm_pixel(g, x + 5, cy + 1);
-    lm_hline(g, x + 1, cy - 2, 5);
-    lm_pixel(g, x, cy - 1); lm_pixel(g, x + 6, cy - 1);
+    lm_box(g, x + 4, cy + 5, 2, 2);
+    if (!on) { lm_line(g, x + 1, cy - 3, x + 9, cy + 6); return; }
+    lm_hline(g, x + 2, cy + 2, 6);
+    lm_pixel(g, x + 1, cy + 3); lm_pixel(g, x + 8, cy + 3);
+    lm_hline(g, x, cy - 2, 10);
+    lm_pixel(g, x - 1, cy - 1); lm_pixel(g, x + 10, cy - 1);
 }
