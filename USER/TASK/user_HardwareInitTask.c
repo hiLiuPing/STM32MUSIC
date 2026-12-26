@@ -10,6 +10,7 @@
 #include "i2c_bus.h"
 #include "data_app.h"
 #include "sensors_app.h"
+#include "sd_nand_app.h"
 
 /**
  * @brief  硬件初始化任务
@@ -45,6 +46,10 @@ void HardwareInitTask(void *argument)
     Time_Init();
     APP_Sensors_Init();
     log_printf("[INIT] sensors ok\r\n");
+
+    /* SD NAND（SDIO）：初始化 -> 容量/块读 -> FatFs 挂载 -> 读写自测。 */
+    (void)SD_App_Init();
+    log_printf("[INIT] sd nand app done\r\n");
 
     User_Tasks_SetHardwareReady();
     vTaskDelete(NULL);

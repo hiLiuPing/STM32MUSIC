@@ -49,14 +49,10 @@
 #define LUMEN_KEY_SW_ACTIVE_HIGH    0
 #endif
 
-/* 传给 ST7305 的 1bpp 横屏图像（384x168，与 LUMEN 画布同分辨率） */
-#define LUMEN_BLIT_STRIDE           (ST7305_LANDSCAPE_WIDTH / 8U)
-
 /* ================================================================ 状态 */
 static lm_ui_t s_ui;
 static bool    s_ready;
 static bool    s_panel_power_ready;   /* 初始化完成后才允许 0x28/0x29 控制 */
-static uint8_t s_blit[LUMEN_BLIT_STRIDE * ST7305_LANDSCAPE_HEIGHT];
 
 /* ================================================================ 日志 */
 static void lumen_log(const char *fmt, ...)
@@ -71,27 +67,35 @@ static void lumen_log(const char *fmt, ...)
 }
 
 /* ================================================================ 刷屏 */
-/* LUMEN 页面格式（21 页 x 384 字节，byte 内 bit0 在上）逐 8x8 块转置为
- * ST7305 的横屏 1bpp 行格式（bit7=最左），再交给驱动整屏刷新。 */
-static void build_blit(const uint8_t *fb)
+/* 把 LUMEN 页面格式（21 页 x 384 字节，byte 内 bit0 在页顶）直接转成
+ * ST7305 显存格式（192 行 x 42 字节，每字节为 2 列 x 4 行的小块），
+ * 一次写入驱动显存缓冲，省掉中间的行主序 1bpp 缓冲（8064 B）和一遍转置。 */
+static void build_gram(const uint8_t *fb, uint8_t *gram)
 {
-    for (uint32_t pg = 0; pg < LM_PAGES; pg++) {
-        const uint8_t *src = fb + (uint32_t)pg * LM_W;
-        uint8_t *dst = s_blit + (uint32_t)pg * 8U * LUMEN_BLIT_STRIDE;
-        for (uint32_t xb = 0; xb < (uint32_t)(LM_W / 8); xb++) {
-            const uint8_t *c = src + xb * 8U;
-            for (uint32_t k = 0; k < 8U; k++) {
-                uint8_t out = (uint8_t)(
-                    (uint8_t)(((c[0] >> k) & 1U) << 7) |
-                    (uint8_t)(((c[1] >> k) & 1U) << 6) |
-                    (uint8_t)(((c[2] >> k) & 1U) << 5) |
-                    (uint8_t)(((c[3] >> k) & 1U) << 4) |
-                    (uint8_t)(((c[4] >> k) & 1U) << 3) |
-                    (uint8_t)(((c[5] >> k) & 1U) << 2) |
-                    (uint8_t)(((c[6] >> k) & 1U) << 1) |
-                    (uint8_t)((c[7] >> k) & 1U));
-                dst[k * LUMEN_BLIT_STRIDE + xb] = out;
+    for (uint32_t g = 0; g < ST7305_DATA_WIDTH; g++)
+    {
+        const uint32_t ly = (uint32_t)(ST7305_LANDSCAPE_HEIGHT - 1) - 4U * g;
+        const uint8_t *rb[4];
+        uint8_t sh[4];
+
+        for (uint32_t i = 0; i < 4U; i++)
+        {
+            const uint32_t y = ly - i;
+            rb[i] = fb + (y >> 3) * (uint32_t)LM_W;
+            sh[i] = (uint8_t)(y & 7U);
+        }
+        for (uint32_t r = 0; r < ST7305_DATA_HEIGHT; r++)
+        {
+            const uint32_t x = 2U * r;
+            uint8_t out = 0U;
+
+            for (uint32_t i = 0; i < 4U; i++)
+            {
+                const uint8_t b0 = (uint8_t)((rb[i][x] >> sh[i]) & 1U);
+                const uint8_t b1 = (uint8_t)((rb[i][x + 1U] >> sh[i]) & 1U);
+                out = (uint8_t)((out << 2) | (b0 << 1) | b1);
             }
+            gram[r * ST7305_DATA_WIDTH + g] = out;
         }
     }
 }
@@ -101,8 +105,7 @@ static void port_flush(void *ctx, const uint8_t *fb, uint8_t pages)
     (void)ctx;
     (void)pages;                             /* 整屏重绘，忽略脏页位图 */
 
-    build_blit(fb);
-    ST7305_BlitMono1Fast(s_blit, LUMEN_BLIT_STRIDE);
+    build_gram(fb, ST7305_GetFrameBuffer());
     ST7305_Display();
 }
 
