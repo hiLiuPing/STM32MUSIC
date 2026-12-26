@@ -7,6 +7,9 @@
 #include "key.h"
 #include "log.h"
 #include "led_app.h"
+#include "i2c_bus.h"
+#include "data_app.h"
+#include "sensors_app.h"
 
 /**
  * @brief  硬件初始化任务
@@ -32,6 +35,16 @@ void HardwareInitTask(void *argument)
     /* 按键：SW(PA0) / KEY_LEFT(PC0) / KEY_OK(PC1) / KEY_RIGHT(PC2) */
     Key_Init();
     log_printf("[INIT] key ok\r\n");
+
+    /* I2C 总线：当前 F407 仅配置 I2C1（PB6/PB7），传感器与 EEPROM 共用。 */
+    I2C_Bus_Init(&i2c_bus_1);
+    log_printf("[INIT] i2c1 bus ok\r\n");
+
+    /* 数据中枢与传感器：初始化 EEPROM 配置存储、LIS3DH/SHT40/MAX17048。 */
+    DataApp_Init();
+    Time_Init();
+    APP_Sensors_Init();
+    log_printf("[INIT] sensors ok\r\n");
 
     User_Tasks_SetHardwareReady();
     vTaskDelete(NULL);

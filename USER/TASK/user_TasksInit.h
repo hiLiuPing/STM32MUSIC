@@ -7,7 +7,8 @@
  * user_TasksInit.c 中集中定义，由 main() 调用 User_Tasks_Init() 统一创建，
  * 其它任务/模块通过 user_TasksInit.h 中的声明引用。
  *
- * 当前已移植并启用：日志（log）、按键（key）、RGB LED（led）。
+ * 当前已移植并启用：日志（log）、按键（key）、RGB LED（led）、
+ * I2C 传感器（LIS3DH / SHT40 / MAX17048）、AppDataTask 数据层与 LUMEN UI。
  */
 
 #ifdef __cplusplus
@@ -27,7 +28,10 @@ extern QueueHandle_t LED_cmd_queue;     /* 按键/应用 -> LED 灯效命令（L
 /* 任务句柄 */
 extern TaskHandle_t HardwareInitTaskHandle;
 extern TaskHandle_t KeyTaskHandle;
+extern TaskHandle_t KeyManllegeTaskHandle;
 extern TaskHandle_t LEDTaskHandle;
+extern TaskHandle_t AppDataTaskHandle;
+extern TaskHandle_t UITaskHandle;
 
 /* 硬件初始化完成标志：业务任务可等待该标志后再访问外设。 */
 extern volatile uint8_t g_system_hw_ready;

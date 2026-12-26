@@ -9,7 +9,10 @@
 
 #include "user_HardwareInitTask.h"
 #include "user_KeyTask.h"
+#include "user_KeyManllegeTask.h"
 #include "user_LEDTask.h"
+#include "user_AppDataTask.h"
+#include "user_UITask.h"
 
 /*
  * FreeRTOS 任务总装配入口（STM32F407VET6 / Cortex-M4F）。
@@ -22,7 +25,10 @@
 /* 任务句柄 ----------------------------------------------------------------*/
 TaskHandle_t HardwareInitTaskHandle = NULL;
 TaskHandle_t KeyTaskHandle = NULL;
+TaskHandle_t KeyManllegeTaskHandle = NULL;
 TaskHandle_t LEDTaskHandle = NULL;
+TaskHandle_t AppDataTaskHandle = NULL;
+TaskHandle_t UITaskHandle = NULL;
 
 /* 消息队列 ----------------------------------------------------------------*/
 QueueHandle_t Key_Power_queue = NULL;
@@ -80,7 +86,7 @@ void User_Tasks_Init(void)
     /* 2. 创建任务（优先级、栈深参考 music_blu_ai） */
     User_Tasks_RequireStatus(xTaskCreate(HardwareInitTask,
                                          "HwInitTask",
-                                         128 * 4,
+                                         128 * 10,
                                          NULL,
                                          tskIDLE_PRIORITY + 5,
                                          &HardwareInitTaskHandle));
@@ -92,10 +98,31 @@ void User_Tasks_Init(void)
                                          tskIDLE_PRIORITY + 2,
                                          &KeyTaskHandle));
 
+    User_Tasks_RequireStatus(xTaskCreate(KeyManllegeTask,
+                                         "KeyManllegeTask",
+                                         256,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 2,
+                                         &KeyManllegeTaskHandle));
+
     User_Tasks_RequireStatus(xTaskCreate(LEDTask,
                                          "LEDTask",
                                          256,
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &LEDTaskHandle));
+
+    User_Tasks_RequireStatus(xTaskCreate(AppDataTask,
+                                         "AppDataTask",
+                                         512,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 2,
+                                         &AppDataTaskHandle));
+
+    User_Tasks_RequireStatus(xTaskCreate(UITask,
+                                         "UITask",
+                                         1024,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 2,
+                                         &UITaskHandle));
 }

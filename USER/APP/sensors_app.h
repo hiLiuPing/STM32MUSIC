@@ -54,8 +54,9 @@ extern motion_module_t g_sensors_motion;
 extern battery_module_t g_sensors_battery;
 extern env_module_t g_sensors_environment;
 
+/* STM32F407 当前只配置了 I2C1（PB6/PB7），三颗传感器共用该总线。
+ * 若后续在 CubeMX 增加 I2C2，只需在 sensors_app.c 把 dev_xxx.bus 改为对应总线。 */
 extern I2C_Bus_t i2c_bus_1;
-extern I2C_Bus_t i2c_bus_2;
 
 int32_t APP_Sensors_Init(void);
 int32_t APP_Sensors_Update(void);

@@ -3,7 +3,6 @@
 #include "i2c.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "eeprom_app.h"
 #include "log.h"
 /*
  * 传感器应用层。
@@ -41,21 +40,21 @@ static int32_t sht40_read_data(generic_i2c_t *dev,
                     buf,
                     len);
 }
+/* STM32F407 当前仅启用 I2C1（PB6/PB7），传感器共用 i2c_bus_1。 */
 I2C_Bus_t i2c_bus_1 = {.hi2c = &hi2c1};
-I2C_Bus_t i2c_bus_2 = {.hi2c = &hi2c2};
 
 static generic_i2c_t dev_lis3dh = {
-    .bus = &i2c_bus_2,
+    .bus = &i2c_bus_1,
     .dev_addr = LIS3DH_ADDR,
 };
 
 static generic_i2c_t dev_max17048 = {
-    .bus = &i2c_bus_2,
+    .bus = &i2c_bus_1,
     .dev_addr = MAX17048_ADDR,
 };
 
 static generic_i2c_t dev_sht40 = {
-    .bus = &i2c_bus_2,
+    .bus = &i2c_bus_1,
     .dev_addr = SHT40_ADDR,
 };
 
@@ -160,7 +159,7 @@ void Update_Env(env_module_t *m)
     if (sht40_write_cmd(dev, cmd) != 0)
         return;
 
-    HAL_Delay(10);
+    vTaskDelay(pdMS_TO_TICKS(10));
 
     if (sht40_read_data(dev, rx, 6) != 0)
         return;
@@ -210,7 +209,6 @@ void Motion_SwapBuffer(motion_module_t *m)
 int32_t APP_Sensors_Init(void)
 {
     Init_Motion(&g_sensors_motion);
-    AppConfig_Init(&g_ee_ctx, &hi2c1, EE24_ADDRESS_DEFAULT);
     Init_Battery(&g_sensors_battery);
     Init_Env(&g_sensors_environment);
     return 0;
