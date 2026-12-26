@@ -36,6 +36,9 @@ void LED_App_Init(void);
 /* 周期刷新 LED 效果（建议 10ms 调用一次）。 */
 void LED_App_Update(void);
 
+/* 开机闪灯提示：红/绿/蓝依次快闪，需在 FreeRTOS 调度器启动后调用。 */
+void LED_App_BootBlink(void);
+
 void LED_CMD_OnEvent(LED_EVT_t event);
 
 #endif /* __LED_APP_H__ */

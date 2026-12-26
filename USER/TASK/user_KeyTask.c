@@ -1,22 +1,21 @@
 /* Private includes -----------------------------------------------------------*/
-// includes
 #include "user_TasksInit.h"
 #include "user_KeyTask.h"
+#include "main.h"
 #include "key.h"
+#include "led_app.h"
+#include "log.h"
 #include "FreeRTOS.h"
 #include "queue.h"
-#include "data_app.h"
-#include "log.h"
-#include "ui_data.h"
 
-static void KeyTask_LogQueueDrop(const char *queue_name, uint32_t *drop_counter)
-{
-    (*drop_counter)++;
-    if (((*drop_counter) & 0x07UL) == 0UL)
-    {
-        log_printf("[%s] dropped=%lu\r\n", queue_name, (unsigned long)(*drop_counter));
-    }
-}
+/* 按键单击时供 bring-up 验证使用的灯效循环（后续由按键管理任务接管）。 */
+static const LED_EVT_t s_led_cycle[] = {
+    LED_EVT_STATIC_RED,
+    LED_EVT_STATIC_GREEN,
+    LED_EVT_STATIC_BLUE,
+    LED_EVT_BREATH_GREEN,
+    LED_EVT_RAINBOW,
+};
 
 static void KeyTask_SendPowerEvent(const key_event_t *evt)
 {
@@ -29,78 +28,50 @@ static void KeyTask_SendPowerEvent(const key_event_t *evt)
 
     if (xQueueSend(Key_Power_queue, evt, 0) != pdPASS)
     {
-        KeyTask_LogQueueDrop("KeyPowerQ", &s_power_drop_count);
+        s_power_drop_count++;
+        if ((s_power_drop_count & 0x07UL) == 0UL)
+        {
+            log_printf("[KeyPowerQ] dropped=%lu\r\n", (unsigned long)s_power_drop_count);
+        }
     }
 }
-
-static void KeyTask_SendMusicEvent(TiltKey_t key)
-{
-    static uint32_t s_music_drop_count = 0U;
-
-    if (Key_Music_queue == NULL)
-    {
-        return;
-    }
-
-    if (xQueueSend(Key_Music_queue, &key, 0) != pdPASS)
-    {
-        KeyTask_LogQueueDrop("KeyMusicQ", &s_music_drop_count);
-    }
-}
-
-// 澹版槑鍏ㄥ眬鎴栭潤鎬佷俊鍙烽噺锛堥渶鍦ㄥ垵濮嬪寲鏃?xSemaphoreCreateBinary()锛?
-extern SemaphoreHandle_t xKeyScanTaskWakeSemaphore;
-extern volatile UI_Global_t g_ui;
 
 /*
- * 杈撳叆閲囨牱浠诲姟銆?
- * 杩欎竴灞傚彧璐熻矗瀹炰綋鎸夐敭銆佸€炬枩/璺屽€掍簨浠讹紝浠ュ強 CONNECT / MUSIC_ON 鐨勭姸鎬佽疆璇?
- * 鐢垫簮鍜屽厖鐢电姸鎬佹敼鐢?GPIO EXTI 涓柇鍙戦€侀槦鍒椼€?
+ * 按键采样任务。
+ * 每 10ms 扫描一次实体按键，产生事件后：
+ *   - 投递到 Key_Power_queue（供后续业务任务处理）；
+ *   - 单击时向 LED_cmd_queue 投递下一组灯效命令（bring-up 阶段验证用）。
  */
 void KeyTask(void *argument)
 {
     (void)argument;
 
     key_event_t key_event;
-    TiltKey_t key;
-
-    static uint32_t tilt_enable_timer = 0;
+    uint32_t led_index = 0U;
+    TickType_t last_wake;
 
     User_Tasks_WaitForHardwareReady();
 
-    while (1)
+    last_wake = xTaskGetTickCount();
+    for (;;)
     {
-        if (!g_ui.sys_running)
+        if (Key_Scan(&key_event))
         {
-            xSemaphoreTake(xKeyScanTaskWakeSemaphore, portMAX_DELAY);
-        }
+            log_printf("[KEY] id=%u evt=%u\r\n",
+                       (unsigned)key_event.id,
+                       (unsigned)key_event.type);
 
-        {
-            if (Key_Scan(&key_event))
-            {
-                KeyTask_SendPowerEvent(&key_event);
-                tilt_enable_timer = 300;
-            }
+            KeyTask_SendPowerEvent(&key_event);
 
-            if (tilt_enable_timer > 0U)
+            if (key_event.type == KEY_EVT_CLICK)
             {
-                key = TiltKey_Update(&g_sensors_motion);
-                if (key != MSG_TILT_NONE)
+                if (xQueueSend(LED_cmd_queue, &s_led_cycle[led_index], 0) == pdPASS)
                 {
-                    KeyTask_SendMusicEvent(key);
-                    tilt_enable_timer = 300;
-                    log_printf("Tilt Key Detected: %d\r\n", key);
+                    led_index = (led_index + 1U) % (sizeof(s_led_cycle) / sizeof(s_led_cycle[0]));
                 }
-                tilt_enable_timer--;
-            }
-
-            key = FallDetect_Check(&g_sensors_motion);
-            if (key == MSG_FALL_DOWN)
-            {
-                KeyTask_SendMusicEvent(key);
             }
         }
 
-        vTaskDelay(10);
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10U));
     }
 }

@@ -1,5 +1,7 @@
 #include "led_app.h"
 #include "tim.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 /* F407: TIM2_CH2(PA1)=R, TIM2_CH3(PA2)=G, TIM2_CH4(PA3)=B */
 LED_Object_t led_blue;
@@ -21,6 +23,31 @@ void LED_App_Update(void)
 {
     LED_Driver_Update();
     RGB_Update(&rgb, 10U);
+}
+
+/* 开机闪灯：红 → 绿 → 蓝各闪 3 次（周期 200ms，每路 600ms），结束后熄灭。
+ * 需在调度器启动后调用（内部使用 vTaskDelay）。 */
+void LED_App_BootBlink(void)
+{
+    static const uint32_t s_colors[] = {
+        RGB_COLOR_RED,
+        RGB_COLOR_GREEN,
+        RGB_COLOR_BLUE,
+    };
+
+    for (uint32_t i = 0U; i < (sizeof(s_colors) / sizeof(s_colors[0])); i++)
+    {
+        RGB_SendCmd(&rgb, RGB_EFFECT_BLINK, 200U, 600U, s_colors[i], 0U);
+
+        for (uint32_t t = 0U; t < 60U; t++)
+        {
+            LED_App_Update();
+            vTaskDelay(pdMS_TO_TICKS(10U));
+        }
+
+        RGB_Stop(&rgb);
+        LED_App_Update();
+    }
 }
 
 void LED_CMD_OnEvent(LED_EVT_t event)

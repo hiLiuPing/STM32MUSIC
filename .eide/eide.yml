@@ -47,6 +47,9 @@ virtualFolder:
             - name: TASK
               files:
                 - path: USER/TASK/user_TasksInit.c
+                - path: USER/TASK/user_HardwareInitTask.c
+                - path: USER/TASK/user_KeyTask.c
+                - path: USER/TASK/user_LEDTask.c
               folders: []
             - name: FreeRTOS
               files:

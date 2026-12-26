@@ -20,7 +20,6 @@
 #include "main.h"
 #include "i2c.h"
 #include "i2s.h"
-#include "sdio.h"
 #include "spi.h"
 #include "tim.h"
 #include "usart.h"
@@ -101,7 +100,6 @@ int main(void)
   MX_GPIO_Init();
   MX_I2C1_Init();
   MX_I2S2_Init();
-  MX_SDIO_SD_Init();
   MX_SPI1_Init();
   MX_USART1_UART_Init();
   MX_USB_OTG_FS_PCD_Init();

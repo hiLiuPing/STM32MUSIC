@@ -73,6 +73,12 @@ void Error_Handler(void);
 #define KEY_RIGHT_GPIO_Port GPIOC
 #define SW_Pin GPIO_PIN_0
 #define SW_GPIO_Port GPIOA
+#define LED_R_Pin GPIO_PIN_1
+#define LED_R_GPIO_Port GPIOA
+#define LED_G_Pin GPIO_PIN_2
+#define LED_G_GPIO_Port GPIOA
+#define LED_B_Pin GPIO_PIN_3
+#define LED_B_GPIO_Port GPIOA
 #define SPI1_CS_Pin GPIO_PIN_4
 #define SPI1_CS_GPIO_Port GPIOC
 #define SPI1_RST_Pin GPIO_PIN_5

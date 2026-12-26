@@ -1,52 +1,38 @@
 /* Private includes -----------------------------------------------------------*/
-// includes
 #include "user_TasksInit.h"
 #include "user_LEDTask.h"
 #include "main.h"
-#include "oled_ui.h"
+#include "led_app.h"
 #include "FreeRTOS.h"
 #include "queue.h"
-#include "led_app.h"
-#include "log.h"
 
 /*
- * LED refresh task.
- * Keep the effect engine alive, but slow it down when the OLED is off.
+ * LED 刷新任务：
+ *   1. 等待 HardwareInitTask 完成 LED 初始化；
+ *   2. 执行开机闪灯（红/绿/蓝各闪 3 次）并进入彩虹灯效；
+ *   3. 周期调用 LED_App_Update()，同时处理 LED_cmd_queue 中的灯效命令。
  */
-
-// 假设在头文件或本文件上方声明
-extern SemaphoreHandle_t xLedTaskWakeSemaphore; 
-extern volatile UI_Global_t g_ui;
-
-extern RGB_Object_t rgb;
-
-void LEDTask(void *pvParameters)
+void LEDTask(void *argument)
 {
-    (void)pvParameters;
+    (void)argument;
+
+    LED_EVT_t cmd;
 
     User_Tasks_WaitForHardwareReady();
 
-    TickType_t led_scan_tick_count = xTaskGetTickCount();
+    /* 开机闪灯提示，结束后进入默认彩虹灯效。 */
+    LED_App_BootBlink();
+    LED_CMD_OnEvent(LED_EVT_RAINBOW);
 
-    LED_EVT_t cmd;
-    while (1)
+    for (;;)
     {
-
-        if (!g_ui.sys_running)
-        {
-            // log_printf("ledTask Sleep/Suspended...\r\n");
-            
-            // 无限期等待信号量，直到被外部中断或系统控制逻辑唤醒
-            xSemaphoreTake(xLedTaskWakeSemaphore, portMAX_DELAY);
-
-        }
-       if (xQueueReceive(LED_cmd_queue, &cmd, 0) == pdPASS)
+        if (xQueueReceive(LED_cmd_queue, &cmd, 0) == pdPASS)
         {
             LED_CMD_OnEvent(cmd);
         }
-        LED_Driver_Update();
-        RGB_Update(&rgb, pdMS_TO_TICKS(10));
 
-        vTaskDelay(10);
+        LED_App_Update();
+
+        vTaskDelay(pdMS_TO_TICKS(10U));
     }
 }

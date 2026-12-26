@@ -2,81 +2,49 @@
 #include "user_TasksInit.h"
 
 #include "main.h"
-#include "tim.h"
 #include "usart.h"
 #include "log.h"
 #include "key.h"
 #include "led_app.h"
 
+#include "user_HardwareInitTask.h"
+#include "user_KeyTask.h"
+#include "user_LEDTask.h"
+
 /*
  * FreeRTOS 任务总装配入口（STM32F407VET6 / Cortex-M4F）。
  *
- * 当前阶段为 bring-up 验证任务：
- *   - USART2 日志（log_printf）
- *   - 四按键扫描（SW/KEY_LEFT/KEY_OK/KEY_RIGHT）
- *   - TIM2 CH2/CH3/CH4 RGB LED 效果刷新
- *
- * 后续从 music_blu_ai 移植业务任务时，在这里补充队列、信号量和正式任务，
- * 并用正式任务替换 SystemTask。
+ * 当前阶段只启用：日志（log）、按键（key）、RGB LED（led）。
+ * 所有任务句柄、消息队列先集中定义，再到 User_Tasks_Init() 中统一创建；
+ * 后续移植数据层、OLED/UI、FFT、音乐等模块时，按同样方式在这里补充。
  */
 
+/* 任务句柄 ----------------------------------------------------------------*/
+TaskHandle_t HardwareInitTaskHandle = NULL;
+TaskHandle_t KeyTaskHandle = NULL;
+TaskHandle_t LEDTaskHandle = NULL;
+
+/* 消息队列 ----------------------------------------------------------------*/
+QueueHandle_t Key_Power_queue = NULL;
+QueueHandle_t LED_cmd_queue = NULL;
+
+/* 硬件初始化完成标志 ------------------------------------------------------*/
 volatile uint8_t g_system_hw_ready = 0U;
 
-static TaskHandle_t s_system_task_handle = NULL;
-
-static void SystemTask(void *argument)
+/* 私有辅助函数 ------------------------------------------------------------*/
+static void User_Tasks_RequireHandle(const void *handle)
 {
-    (void)argument;
-
-    static const LED_EVT_t s_led_cycle[] = {
-        LED_EVT_STATIC_RED,
-        LED_EVT_STATIC_GREEN,
-        LED_EVT_STATIC_BLUE,
-        LED_EVT_BREATH_GREEN,
-        LED_EVT_RAINBOW,
-    };
-    uint32_t led_index = 0U;
-    uint32_t heartbeat = 0U;
-    key_event_t key_evt;
-    TickType_t last_wake;
-
-    /* 调度器启动后初始化 LED/按键（依赖 HAL 外设已初始化，且可在任务中安全调用）。 */
-    LED_App_Init();
-    Key_Init();
-    LED_CMD_OnEvent(LED_EVT_RAINBOW);
-
-    User_Tasks_SetHardwareReady();
-    log_printf("[BOOT] sysclk=%lu heap=%lu\r\n",
-               (unsigned long)SystemCoreClock,
-               (unsigned long)xPortGetFreeHeapSize());
-
-    last_wake = xTaskGetTickCount();
-    for (;;)
+    if (handle == NULL)
     {
-        if (Key_Scan(&key_evt))
-        {
-            log_printf("[KEY] id=%u evt=%u\r\n",
-                       (unsigned)key_evt.id,
-                       (unsigned)key_evt.type);
+        Error_Handler();
+    }
+}
 
-            if (key_evt.type == KEY_EVT_CLICK)
-            {
-                LED_CMD_OnEvent(s_led_cycle[led_index]);
-                led_index = (led_index + 1U) % (sizeof(s_led_cycle) / sizeof(s_led_cycle[0]));
-            }
-        }
-
-        LED_App_Update();
-
-        if (++heartbeat >= 100U)
-        {
-            heartbeat = 0U;
-            log_printf("[RTOS] tick=%lu heap=%lu\r\n",
-                       (unsigned long)xTaskGetTickCount(),
-                       (unsigned long)xPortGetFreeHeapSize());
-        }
-
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10U));
+static void User_Tasks_RequireStatus(BaseType_t status)
+{
+    if (status != pdPASS)
+    {
+        Error_Handler();
     }
 }
 
@@ -93,20 +61,41 @@ void User_Tasks_WaitForHardwareReady(void)
     }
 }
 
+/**
+ * @brief  FreeRTOS 初始化入口
+ * @note   先创建队列，再创建任务；调度器由 main() 随后启动。
+ *         任务优先级采用“硬件初始化最高，其余业务任务并行”的方式。
+ * @retval None
+ */
 void User_Tasks_Init(void)
 {
     g_system_hw_ready = 0U;
 
-    /* 日志使用 USART2（PD5/PD6，115200）。 */
-    log_init(&huart2);
+    /* 1. 创建消息队列 */
+    Key_Power_queue = xQueueCreate(5, sizeof(key_event_t));
+    LED_cmd_queue = xQueueCreate(5, sizeof(LED_EVT_t));
+    User_Tasks_RequireHandle(Key_Power_queue);
+    User_Tasks_RequireHandle(LED_cmd_queue);
 
-    if (xTaskCreate(SystemTask,
-                    "SystemTask",
-                    384U,
-                    NULL,
-                    tskIDLE_PRIORITY + 2U,
-                    &s_system_task_handle) != pdPASS)
-    {
-        Error_Handler();
-    }
+    /* 2. 创建任务（优先级、栈深参考 music_blu_ai） */
+    User_Tasks_RequireStatus(xTaskCreate(HardwareInitTask,
+                                         "HwInitTask",
+                                         128 * 4,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 5,
+                                         &HardwareInitTaskHandle));
+
+    User_Tasks_RequireStatus(xTaskCreate(KeyTask,
+                                         "KeyTask",
+                                         256,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 2,
+                                         &KeyTaskHandle));
+
+    User_Tasks_RequireStatus(xTaskCreate(LEDTask,
+                                         "LEDTask",
+                                         256,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 2,
+                                         &LEDTaskHandle));
 }

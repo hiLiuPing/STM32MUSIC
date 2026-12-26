@@ -2,10 +2,12 @@
 #define __USER_TASKSINIT_H__
 
 /*
- * FreeRTOS 启动入口。
- * 参考 music_blu_ai 工程的组织方式：由 main() 调用 User_Tasks_Init()
- * 统一创建同步对象和任务，然后启动调度器。后续移植业务任务时，
- * 在这里集中补充队列、信号量和 xTaskCreate()。
+ * FreeRTOS 启动入口（STM32F407VET6 / Cortex-M4F）。
+ * 参考 music_blu_ai 工程的组织方式：任务句柄、消息队列等全局变量在
+ * user_TasksInit.c 中集中定义，由 main() 调用 User_Tasks_Init() 统一创建，
+ * 其它任务/模块通过 user_TasksInit.h 中的声明引用。
+ *
+ * 当前已移植并启用：日志（log）、按键（key）、RGB LED（led）。
  */
 
 #ifdef __cplusplus
@@ -18,10 +20,19 @@ extern "C" {
 #include "semphr.h"
 #include <stdint.h>
 
+/* 消息队列 */
+extern QueueHandle_t Key_Power_queue;   /* KeyTask -> 按键事件（key_event_t） */
+extern QueueHandle_t LED_cmd_queue;     /* 按键/应用 -> LED 灯效命令（LED_EVT_t） */
+
+/* 任务句柄 */
+extern TaskHandle_t HardwareInitTaskHandle;
+extern TaskHandle_t KeyTaskHandle;
+extern TaskHandle_t LEDTaskHandle;
+
 /* 硬件初始化完成标志：业务任务可等待该标志后再访问外设。 */
 extern volatile uint8_t g_system_hw_ready;
 
-/* 创建任务并完成调度器启动前的总装配。 */
+/* 创建全部队列和任务，并作为调度器启动前的总装配入口。 */
 void User_Tasks_Init(void);
 
 /* 硬件初始化任务完成 bring-up 后置位。 */
