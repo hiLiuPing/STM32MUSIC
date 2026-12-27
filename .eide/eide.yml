@@ -28,7 +28,6 @@ virtualFolder:
                 - path: Core/Src/spi.c
                 - path: Core/Src/tim.c
                 - path: Core/Src/usart.c
-                - path: Core/Src/usb_otg.c
                 - path: Core/Src/stm32f4xx_it.c
                 - path: Core/Src/stm32f4xx_hal_msp.c
                 - path: Core/Src/stm32f4xx_hal_timebase_tim.c
@@ -46,6 +45,7 @@ virtualFolder:
                 - path: USER/BSP/st7305_2p9_bw.c
                 - path: USER/BSP/sd_nand.c
                 - path: USER/BSP/sd_nand_diskio.c
+                - path: USER/BSP/fatfs_sync.c
               folders: []
             - name: APP
               files:
@@ -53,6 +53,14 @@ virtualFolder:
                 - path: USER/APP/data_app.c
                 - path: USER/APP/sensors_app.c
                 - path: USER/APP/sd_nand_app.c
+                - path: USER/APP/usb_msc_app.c
+              folders: []
+            - name: USB_DEVICE
+              files:
+                - path: USB_DEVICE/App/usb_device.c
+                - path: USB_DEVICE/App/usbd_desc.c
+                - path: USB_DEVICE/App/usbd_storage_if.c
+                - path: USB_DEVICE/Target/usbd_conf.c
               folders: []
             - name: I2C_BUS
               files:
@@ -256,6 +264,16 @@ virtualFolder:
             - path: Middlewares/Third_Party/FatFs/src/ff_gen_drv.c
             - path: Middlewares/Third_Party/FatFs/src/option/cc936.c
           folders: []
+        - name: ST_USB
+          files:
+            - path: Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_core.c
+            - path: Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ctlreq.c
+            - path: Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ioreq.c
+            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc.c
+            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_bot.c
+            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_data.c
+            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_scsi.c
+          folders: []
     - name: Drivers
       files: []
       folders:
@@ -331,6 +349,10 @@ targets:
         - FATFS/App
         - FATFS/Target
         - Middlewares/Third_Party/FatFs/src
+        - USB_DEVICE/App
+        - USB_DEVICE/Target
+        - Middlewares/ST/STM32_USB_Device_Library/Core/Inc
+        - Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Inc
       libList: []
     excludeList: []
     settings:

@@ -1,6 +1,9 @@
 /*
  * SD NAND 存储应用：驱动初始化 -> 容量/原始块读验证 -> FatFs 挂载 -> 读写自测。
  * 由 HardwareInitTask 调用；失败仅打印日志，不阻塞其它任务。
+ *
+ * FatFs 访问统一用 FatFs_Lock/FatFs_Unlock 保护，与 USB MSC 工作任务共用
+ * 同一把存储介质锁（见 fatfs_sync.c / usb_msc_app.c）。
  */
 #include "sd_nand_app.h"
 
@@ -9,6 +12,7 @@
 
 #include "sd_nand.h"
 #include "fatfs.h"
+#include "fatfs_sync.h"
 #include "log.h"
 
 #define SD_APP_TIMEOUT_MS   500u
@@ -21,6 +25,7 @@ int SD_App_Init(void)
     uint32_t bsize = 0u;
     FRESULT fr;
     int rc;
+    int ret = 0;
 
     rc = SD_NAND_Init();
     if (rc != SD_NAND_OK)
@@ -49,12 +54,20 @@ int SD_App_Init(void)
         log_printf("[SDAPP] raw read lba0 failed rc=%d", rc);
     }
 
+    /* 本地 FAT 操作期间持有存储介质锁，避免与 USB MSC 块读写并发。 */
+    if (FatFs_Lock(2000u) != 0)
+    {
+        log_printf("[SDAPP] fatfs guard lock failed");
+        return -1;
+    }
+
     /* 挂载文件系统（立即挂载） */
     fr = f_mount(&SDFatFS, SDPath, 1);
     if (fr != FR_OK)
     {
         log_printf("[SDAPP] f_mount failed fr=%d", (int)fr);
-        return -100 - (int)fr;
+        ret = -100 - (int)fr;
+        goto out;
     }
     log_printf("[SDAPP] fatfs mounted on '%s'", SDPath);
 
@@ -82,13 +95,16 @@ int SD_App_Init(void)
             if (fr == FR_OK)
             {
                 fr = f_write(&SDFile, payload, (UINT)(sizeof(payload) - 1u), &bw);
-                FRESULT fc = f_close(&SDFile);
-                if (fr == FR_OK) fr = fc;
+                {
+                    FRESULT fc = f_close(&SDFile);
+                    if (fr == FR_OK) fr = fc;
+                }
             }
             if (fr != FR_OK || bw != (UINT)(sizeof(payload) - 1u))
             {
                 log_printf("[SDAPP] create/write test failed fr=%d bw=%u", (int)fr, (unsigned)bw);
-                return -100 - (int)fr;
+                ret = -100 - (int)fr;
+                goto out;
             }
             log_printf("[SDAPP] create/write ok (%u bytes)", (unsigned)bw);
         }
@@ -100,7 +116,8 @@ int SD_App_Init(void)
         else
         {
             log_printf("[SDAPP] stat '%s' failed fr=%d", path, (int)fr);
-            return -100 - (int)fr;
+            ret = -100 - (int)fr;
+            goto out;
         }
 
         /* 读取测试：打开 -> 读取 -> 与写入内容比对 */
@@ -110,8 +127,10 @@ int SD_App_Init(void)
         if (fr == FR_OK)
         {
             fr = f_read(&SDFile, rbuf, bw, &br);
-            FRESULT fc = f_close(&SDFile);
-            if (fr == FR_OK) fr = fc;
+            {
+                FRESULT fc = f_close(&SDFile);
+                if (fr == FR_OK) fr = fc;
+            }
         }
         if (fr == FR_OK && br == bw && memcmp(rbuf, payload, bw) == 0)
         {
@@ -120,10 +139,13 @@ int SD_App_Init(void)
         else
         {
             log_printf("[SDAPP] read test failed fr=%d br=%u data='%s'", (int)fr, (unsigned)br, rbuf);
-            return -100 - (int)fr;
+            ret = -100 - (int)fr;
+            goto out;
         }
     }
 #endif
 
-    return 0;
+out:
+    FatFs_Unlock();
+    return ret;
 }

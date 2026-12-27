@@ -57,5 +57,6 @@ void lm_draw_scrollbar(lm_gfx_t *g, float x, float y, float h, float pos, float 
 void lm_draw_chevron(lm_gfx_t *g, float x, float cy, bool right, int s);
 void lm_draw_battery(lm_gfx_t *g, float x, float y, float level);
 void lm_draw_wifi(lm_gfx_t *g, float x, float cy, bool on);
+void lm_draw_usb(lm_gfx_t *g, float x, float cy, bool on);
 
 #endif

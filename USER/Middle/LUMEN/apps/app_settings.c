@@ -4,6 +4,7 @@
 #include "apps.h"
 #include "lm_menu.h"
 #include "lm_overlay.h"
+#include "usb_msc_app.h"
 
 /* ---- brightness sheet ------------------------------------------------ */
 static void on_brightness(lm_ui_t *ui, int32_t v, void *ctx) { (void)ctx; lm_setting_set(ui, LM_S_BRIGHTNESS, v); }
@@ -26,6 +27,7 @@ static void reset_done(lm_ui_t *ui, int choice, void *ctx)
     (void)ctx;
     if (choice != 1) return;
     for (int k = 0; k < S_COUNT; k++) lm_setting_set(ui, k, app_defaults[k]);   /* observers animate */
+    (void)USB_MSC_App_SetEnabled(0u);          /* 默认关闭 U 盘模式，恢复本地卷 */
     lm_toast(ui, "Settings reset", LM_ICON_CHECK);
 }
 
@@ -39,9 +41,20 @@ static void open_reset(lm_menu_t *m, int i)
     lm_dialog(m->base.ui, &d);
 }
 
-static void wifi_done(lm_ui_t *ui, int32_t on)
+/* 打开：卸载本地卷并连接电脑（U 盘模式）；关闭：断开 USB 并恢复本地卷。 */
+static void usb_storage_done(lm_ui_t *ui, int32_t on)
 {
-    if (on) lm_toast(ui, "Connected", LM_ICON_WIFI);
+    if (on) {
+        if (USB_MSC_App_SetEnabled(1u) != 0) {
+            lm_setting_set(ui, S_USB, 0);
+            lm_toast(ui, "USB storage failed", LM_ICON_INFO);
+            return;
+        }
+        lm_toast(ui, "USB storage on", LM_ICON_CHECK);
+    } else {
+        (void)USB_MSC_App_SetEnabled(0u);
+        lm_toast(ui, "USB storage off", LM_ICON_CHECK);
+    }
 }
 
 /* ---- tables (const: live in flash) ---------------------------------- */
@@ -59,7 +72,7 @@ static const lm_menu_item_t SETTINGS_ITEMS[] = {
     LM_ITEM_SHEET("Brightness", open_brightness, fmt_brightness),
     LM_ITEM_TOGGLE("Sound", S_SOUND),
     LM_ITEM_TOGGLE("Vibration", LM_S_VIBRATE),
-    LM_ITEM_TOGGLE_ASYNC("Wi-Fi", S_WIFI, 1100, wifi_done),
+    LM_ITEM_TOGGLE_ASYNC("USB storage", S_USB, 1100, usb_storage_done),
     LM_ITEM_SUBMENU("Display", &s_display.base),
     LM_ITEM_ACTION("Reset", open_reset),
 };

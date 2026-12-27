@@ -11,6 +11,8 @@
 #include "data_app.h"
 #include "sensors_app.h"
 #include "sd_nand_app.h"
+#include "usb_msc_app.h"
+
 
 /**
  * @brief  硬件初始化任务
@@ -50,6 +52,26 @@ void HardwareInitTask(void *argument)
     /* SD NAND（SDIO）：初始化 -> 容量/块读 -> FatFs 挂载 -> 读写自测。 */
     (void)SD_App_Init();
     log_printf("[INIT] sd nand app done\r\n");
+
+    /* USB MSC 服务：创建工作队列与设备断开状态，U 盘模式由设置里的开关控制。 */
+    if (USB_MSC_App_Init() != 0)
+    {
+        log_printf("[INIT] usb msc init failed\r\n");
+    }
+    else
+    {
+        log_printf("[INIT] usb msc service ready\r\n");
+    }
+
+
+HAL_GPIO_WritePin(GPIOE, DAC_CHOOSE_Pin, GPIO_PIN_SET);
+HAL_Delay(10);
+HAL_GPIO_WritePin(GPIOE, SYS_CTRL_Pin, GPIO_PIN_SET);
+HAL_GPIO_WritePin(GPIOE, DAC_EN_Pin, GPIO_PIN_RESET);
+HAL_Delay(10);
+HAL_GPIO_WritePin(GPIOD, DAC_RST_Pin, GPIO_PIN_SET);
+HAL_Delay(10);
+HAL_GPIO_WritePin(GPIOD, HPEN_Pin, GPIO_PIN_SET);
 
     User_Tasks_SetHardwareReady();
     vTaskDelete(NULL);

@@ -31,6 +31,7 @@
 
 #include "apps.h"
 #include "lm_config.h"
+#include "usb_msc_app.h"
 
 /* ================================================================ 配置 */
 
@@ -273,6 +274,11 @@ void Lumen_Tick(void)
     if (!s_ready)
     {
         return;
+    }
+    /* 电脑端“安全弹出”后 usb_msc_app 会自动退出 U 盘模式，这里把设置开关同步回关闭。 */
+    if (s_ui.settings.v[S_USB] != 0 && USB_MSC_App_IsEnabled() == 0)
+    {
+        lm_setting_set(&s_ui, S_USB, 0);
     }
     lm_ui_tick(&s_ui);
 }

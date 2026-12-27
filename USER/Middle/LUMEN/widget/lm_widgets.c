@@ -186,3 +186,17 @@ void lm_draw_wifi(lm_gfx_t *g, float x, float cy, bool on)
     lm_hline(g, x, cy - 2, 10);
     lm_pixel(g, x - 1, cy - 1); lm_pixel(g, x + 10, cy - 1);
 }
+
+void lm_draw_usb(lm_gfx_t *g, float x, float cy, bool on)
+{
+    const float cx = x + 5.f;
+    lm_vline(g, cx, cy - 3.f, 7.f);                 /* 主干 */
+    lm_pixel(g, cx, cy - 5.f);                      /* 顶部箭头 */
+    lm_pixel(g, cx - 1.f, cy - 4.f);
+    lm_pixel(g, cx + 1.f, cy - 4.f);
+    lm_line(g, cx, cy, cx - 4.f, cy - 2.f);         /* 左分支 + 圆点 */
+    lm_box(g, cx - 5.f, cy - 3.f, 2.f, 2.f);
+    lm_line(g, cx, cy + 1.f, cx + 4.f, cy);         /* 右分支 + 方块 */
+    lm_box(g, cx + 3.f, cy - 1.f, 2.f, 2.f);
+    if (!on) { lm_line(g, x, cy - 5.f, x + 10.f, cy + 6.f); }
+}

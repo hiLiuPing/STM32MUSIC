@@ -11,7 +11,7 @@ const int32_t app_defaults[S_COUNT] = {
     [LM_S_MOTION]     = 100,
     [LM_S_VIBRATE]    = 1,
     [S_SOUND]         = 1,
-    [S_WIFI]          = 0,
+    [S_USB]           = 0,
 };
 
 /* time on the left, radios + battery on the right; 10 px tall */
@@ -26,7 +26,7 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
     float x = LM_W - 8 - 18;
     lm_draw_battery(g, x, y + 3, 0.72f);
     x -= 16;
-    lm_draw_wifi(g, x, y + 8, lm_setting(ui, S_WIFI) != 0);
+    lm_draw_usb(g, x, y + 8, lm_setting(ui, S_USB) != 0);
     if (!lm_setting(ui, S_SOUND)) {                   /* muted speaker */
         x -= 16;
         lm_box(g, x, y + 5, 3, 4);
