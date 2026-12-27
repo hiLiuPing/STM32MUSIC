@@ -2,21 +2,22 @@
 #define __DAC_APP_H__
 
 /*
- * ES9018K2M DAC 应用封装（USER/APP 层）。
- * 依赖：I2C1 总线（sensors_app.c 中的 i2c_bus_1）、ES9018K2M 寄存器/应用驱动。
- * 仅由 AudioTask / 初始化任务在任务上下文调用，禁止在中断中调用。
+ * 音频输出应用封装（USER/APP 层）。
+ * 硬件：ES9018K2M（DAC 保持上电默认 0dB，不做 I2C 配置）+ 耳放使能 HPEN。
+ * 静音用 HPEN 引脚，音量用软件数字增益，均由 AudioTask / 初始化任务在任务上下文调用。
  */
 
 #include <stdint.h>
 #include <stdbool.h>
 
-int DAC_App_Init(void);
-void DAC_App_SetVolume(uint8_t volume);        /* 0~100，软件渐变由 DAC_App_Process 推进 */
+int DAC_App_Init(void);                        /* 选择 MP3 软解通道并设置 HPEN/DAC 引脚电平 */
+void DAC_App_SetVolume(uint8_t volume);        /* 0~100，软件数字增益，解码时即时生效 */
 uint8_t DAC_App_GetVolume(void);
-void DAC_App_SetMute(bool mute);
-void DAC_App_Process(void);                    /* 周期调用，执行音量渐变 */
+int DAC_App_SetMute(bool mute);                /* HPEN：true=静音(拉低)，0 成功；负值=引脚未就绪 */
+void DAC_App_LogPins(void);                    /* 打印 SYS_CTRL/DAC_CHOOSE/DAC_EN/DAC_RST/HPEN 实际电平 */
+void DAC_App_Process(void);                    /* 保留接口，当前为空实现 */
 bool DAC_App_IsReady(void);
-int DAC_App_Suspend(void);                     /* 关闭输出（进入低功耗/停止时可选） */
+int DAC_App_Suspend(void);                     /* 耳放静音 */
 int DAC_App_Resume(void);
 
 #endif /* __DAC_APP_H__ */

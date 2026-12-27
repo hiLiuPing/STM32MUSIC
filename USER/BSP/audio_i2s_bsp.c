@@ -21,6 +21,9 @@ static bool s_running = false;
 static uint32_t s_rate = 0U;
 static uint32_t s_dma_error_count = 0U;
 static uint32_t s_underrun_count = 0U;
+static uint32_t s_half_isr_count = 0U;
+static uint32_t s_full_isr_count = 0U;
+static uint32_t s_isr_ignored_count = 0U;
 
 static const int16_t s_sine32[32] = {
     0, 6383, 12539, 18204, 23170, 27245, 30273, 32137,
@@ -33,12 +36,25 @@ static const int16_t s_sine32[32] = {
 static void dma_tx_half_cplt(DMA_HandleTypeDef *hdma)
 {
     (void)hdma;
+    /* DMA 已停止（切歌/暂停重建）后不再向 AudioTask 投递半区通知 */
+    if (!s_running)
+    {
+        s_isr_ignored_count++;
+        return;
+    }
+    s_half_isr_count++;
     AudioBsp_DmaHalfIsr();
 }
 
 static void dma_tx_cplt(DMA_HandleTypeDef *hdma)
 {
     (void)hdma;
+    if (!s_running)
+    {
+        s_isr_ignored_count++;
+        return;
+    }
+    s_full_isr_count++;
     AudioBsp_DmaFullIsr();
 }
 
@@ -238,6 +254,12 @@ int AudioBsp_Config(uint32_t sample_rate_hz)
     hi2s2.Init.CPOL = I2S_CPOL_LOW;
     hi2s2.Init.ClockSource = I2S_CLOCK_PLL;
     hi2s2.Init.FullDuplexMode = I2S_FULLDUPLEXMODE_DISABLE;
+
+    /* 重启前对 SPI2 做一次外设级复位：清空上次播放中途停止时可能残留在
+     * TX 缓冲/移位寄存器里的半字，避免新流出现 16bit 相位偏移（几乎无声）。 */
+    __HAL_RCC_SPI2_FORCE_RESET();
+    __HAL_RCC_SPI2_RELEASE_RESET();
+
     if (HAL_I2S_Init(&hi2s2) != HAL_OK)
     {
         log_printf("[AUDIO] i2s init failed rate=%lu\r\n", (unsigned long)sample_rate_hz);
@@ -255,9 +277,13 @@ int AudioBsp_Config(uint32_t sample_rate_hz)
             /* 32-bit Philips I2S has a 64-bit stereo frame when MCK is off. */
             fs = (uint32_t)((uint64_t)i2sclk / (64ULL * denom));
         }
-        log_printf("[AUDIO] i2s2 32bit rate=%lu -> N=%lu div=%lu odd=%lu fs=%lu, mck=off xi=external\r\n",
+        log_printf("[I2S] cfg rate=%lu N=%lu div=%lu odd=%lu fs=%lu clk=%lu\r\n",
                    (unsigned long)sample_rate_hz, (unsigned long)n,
-                   (unsigned long)div, (unsigned long)odd, (unsigned long)fs);
+                   (unsigned long)div, (unsigned long)odd,
+                   (unsigned long)fs, (unsigned long)i2sclk);
+        log_printf("[I2S] cfg regs cfgr=%08lX spr=%08lX cr2=%08lX sr=%08lX\r\n",
+                   (unsigned long)SPI2->I2SCFGR, (unsigned long)SPI2->I2SPR,
+                   (unsigned long)SPI2->CR2, (unsigned long)SPI2->SR);
     }
 
     s_rate = sample_rate_hz;
@@ -275,9 +301,21 @@ int AudioBsp_Start(void)
         AudioBsp_Stop();
     }
 
-    if (s_hdma->State == HAL_DMA_STATE_BUSY)
+    if (s_hdma->State != HAL_DMA_STATE_READY)
     {
-        (void)HAL_DMA_Abort(s_hdma);
+        if (s_hdma->State == HAL_DMA_STATE_BUSY)
+        {
+            (void)HAL_DMA_Abort(s_hdma);
+        }
+        if (s_hdma->State != HAL_DMA_STATE_READY)
+        {
+            /* 极端情况下（上次 Abort 超时）强制回到可启动状态，避免切歌后
+             * Start 永久返回 HAL_BUSY 导致无声 */
+            log_printf("[AUDIO] dma state=%u force ready\r\n", (unsigned)s_hdma->State);
+            CLEAR_BIT(s_hdma->Instance->CR, DMA_SxCR_EN);
+            s_hdma->Lock = HAL_UNLOCKED;
+            s_hdma->State = HAL_DMA_STATE_READY;
+        }
     }
 
     /* 循环 DMA 总长 = 两个半区：4608 个半字（9216 字节）。
@@ -288,7 +326,7 @@ int AudioBsp_Start(void)
                          (uint32_t)&SPI2->DR,
                          (uint32_t)(AUDIO_BSP_HALFWORDS_PER_HALF * 2U)) != HAL_OK)
     {
-        log_printf("[AUDIO] dma start failed\r\n");
+        log_printf("[AUDIO] dma start failed state=%u\r\n", (unsigned)s_hdma->State);
         return -2;
     }
 
@@ -297,24 +335,59 @@ int AudioBsp_Start(void)
     __HAL_I2S_ENABLE(&hi2s2);
 
     s_running = true;
+    log_printf("[I2S] start ndtr=%lu cr=%08lX cfgr=%08lX sr=%08lX\r\n",
+               (unsigned long)s_hdma->Instance->NDTR,
+               (unsigned long)s_hdma->Instance->CR,
+               (unsigned long)SPI2->I2SCFGR,
+               (unsigned long)SPI2->SR);
+    log_printf("[I2S] start cr2=%08lX spr=%08lX m0ar=%08lX\r\n",
+               (unsigned long)SPI2->CR2,
+               (unsigned long)SPI2->I2SPR,
+               (unsigned long)s_hdma->Instance->M0AR);
     return 0;
 }
 
 void AudioBsp_Stop(void)
 {
+    uint32_t pre_state;
+    uint32_t pre_ndtr;
+    uint32_t pre_cr;
+    HAL_StatusTypeDef abort_rc = HAL_OK;
+
     if (!s_inited || s_hdma == NULL)
     {
         return;
     }
 
+    /* 先置运行标志，阻止停止过程中残留的 DMA 中断向 AudioTask 投递半区通知 */
+    s_running = false;
+    pre_state = (uint32_t)s_hdma->State;
+    pre_ndtr = (uint32_t)s_hdma->Instance->NDTR;
+    pre_cr = (uint32_t)s_hdma->Instance->CR;
+    log_printf("[I2S] stop pre st=%lu ndtr=%lu cr=%08lX sr=%08lX cfgr=%08lX\r\n",
+               (unsigned long)pre_state, (unsigned long)pre_ndtr,
+               (unsigned long)pre_cr, (unsigned long)SPI2->SR,
+               (unsigned long)SPI2->I2SCFGR);
+
     CLEAR_BIT(SPI2->CR2, SPI_CR2_TXDMAEN);
     __HAL_I2S_DISABLE(&hi2s2);
-    if (s_running || s_hdma->State == HAL_DMA_STATE_BUSY)
+    if (s_hdma->State == HAL_DMA_STATE_BUSY)
     {
-        (void)HAL_DMA_Abort(s_hdma);
+        abort_rc = HAL_DMA_Abort(s_hdma);
+    }
+    if (s_hdma->State != HAL_DMA_STATE_READY)
+    {
+        CLEAR_BIT(s_hdma->Instance->CR, DMA_SxCR_EN);
+        s_hdma->Lock = HAL_UNLOCKED;
+        s_hdma->State = HAL_DMA_STATE_READY;
     }
     __HAL_I2S_CLEAR_UDRFLAG(&hi2s2);
-    s_running = false;
+    log_printf("[I2S] stop post st=%lu ndtr=%lu cr=%08lX cr2=%08lX abort=%d\r\n",
+               (unsigned long)s_hdma->State,
+               (unsigned long)s_hdma->Instance->NDTR,
+               (unsigned long)s_hdma->Instance->CR,
+               (unsigned long)SPI2->CR2,
+               (int)abort_rc);
 }
 
 bool AudioBsp_IsRunning(void)
@@ -350,6 +423,21 @@ uint32_t AudioBsp_GetDmaErrorCount(void)
 uint32_t AudioBsp_GetUnderrunCount(void)
 {
     return s_underrun_count;
+}
+
+uint32_t AudioBsp_GetHalfIsrCount(void)
+{
+    return s_half_isr_count;
+}
+
+uint32_t AudioBsp_GetFullIsrCount(void)
+{
+    return s_full_isr_count;
+}
+
+uint32_t AudioBsp_GetIsrIgnoredCount(void)
+{
+    return s_isr_ignored_count;
 }
 
 static int16_t test_sine_sample(uint32_t phase)

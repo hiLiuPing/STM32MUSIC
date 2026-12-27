@@ -4,6 +4,7 @@
 #include "lm_fonts.h"
 #include "lm_widgets.h"
 #include "music_manager.h"
+#include "log.h"
 
 const int32_t app_defaults[S_COUNT] = {
     [LM_S_BRIGHTNESS] = 80,
@@ -14,7 +15,7 @@ const int32_t app_defaults[S_COUNT] = {
     [S_SOUND]         = 1,
     [S_USB]           = 0,
     [S_PLAY_MODE]     = 0,
-    [S_VOLUME]        = 60,
+    [S_VOLUME]        = 20,
 };
 
 /* time on the left, radios + battery on the right; 10 px tall */
@@ -45,7 +46,7 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
 {
     (void)ctx;
-    (void)old_v;
+    log_printf("[UI] setting id=%d %ld->%ld\r\n", id, (long)old_v, (long)new_v);
     if (id == S_PLAY_MODE)
     {
         MusicMgr_SetMode((uint8_t)new_v);

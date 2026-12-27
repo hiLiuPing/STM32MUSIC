@@ -1,4 +1,5 @@
 #include "i2c_bus.h"
+#include "log.h"
 
 /* =========================
  * 内部：I2C 地址统一转换
@@ -145,19 +146,22 @@ void I2C_Bus_Recover(I2C_Bus_t *bus)
     scl = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6) == GPIO_PIN_SET) ? 1U : 0U;
     sda = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7) == GPIO_PIN_SET) ? 1U : 0U;
 
-    /* 重新初始化：HAL_I2C_Init 会调用 MspInit 恢复 AF_OD 引脚与 I2C1 时钟 */
-    // if (HAL_I2C_Init(hi2c) != HAL_OK)
-    // {
-    //     log_printf("[I2C] recover reinit fail scl=%u sda=%u\r\n",
-    //                (unsigned)scl,
-    //                (unsigned)sda);
-    // }
-    // else
-    // {
-    //     log_printf("[I2C] recover done scl=%u sda=%u\r\n",
-    //                (unsigned)scl,
-    //                (unsigned)sda);
-    // }
+    /* 重新初始化：HAL_I2C_Init 会调用 MspInit 恢复 AF_OD 引脚与 I2C1 时钟。
+     * 必须执行：HAL_I2C_DeInit 已关闭 I2C1 时钟并把引脚释放，后续 bit-bang 又把
+     * PB6/PB7 配成普通 GPIO；不重新 Init 的话总线永久失效，DAC 静音/音量与
+     * 传感器读写都会全部失败。 */
+    if (HAL_I2C_Init(hi2c) != HAL_OK)
+    {
+        log_printf("[I2C] recover reinit fail scl=%u sda=%u\r\n",
+                   (unsigned)scl,
+                   (unsigned)sda);
+    }
+    else
+    {
+        log_printf("[I2C] recover done scl=%u sda=%u\r\n",
+                   (unsigned)scl,
+                   (unsigned)sda);
+    }
 
     I2C_Bus_Unlock(bus);
 }

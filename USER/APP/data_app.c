@@ -173,11 +173,11 @@ void AppData_LogEnvBattery(void)
     const char *hs = (h10 < 0) ? "-" : "";
     const char *ss = (s10 < 0) ? "-" : "";
 
-    log_printf("[ENV] temp=%s%d.%d hum=%s%d.%d",
-               ts, (int)(ta / 10), (int)(ta % 10),
-               hs, (int)(ha / 10), (int)(ha % 10));
-    log_printf("[BAT] soc=%s%d.%d vbat=%dmV",
-               ss, (int)(sa / 10), (int)(sa % 10), (int)vbat_mv);
+    // log_printf("[ENV] temp=%s%d.%d hum=%s%d.%d",
+    //            ts, (int)(ta / 10), (int)(ta % 10),
+    //            hs, (int)(ha / 10), (int)(ha % 10));
+    // log_printf("[BAT] soc=%s%d.%d vbat=%dmV",
+    //            ss, (int)(sa / 10), (int)(sa % 10), (int)vbat_mv);
 }
 
 /**
@@ -190,12 +190,12 @@ void AppData_LogMotionTime(void)
     char time_str[16] = "00:00";
 
     Time_Format(time_str);
-    log_printf("[IMU] x=%d y=%d z=%d tilt=%d",
-               (int)g_sensors_motion.x[buf],
-               (int)g_sensors_motion.y[buf],
-               (int)g_sensors_motion.z[buf],
-               (int)current_raw_direction);
-    log_printf("[TIME] %s", time_str);
+    // log_printf("[IMU] x=%d y=%d z=%d tilt=%d",
+    //            (int)g_sensors_motion.x[buf],
+    //            (int)g_sensors_motion.y[buf],
+    //            (int)g_sensors_motion.z[buf],
+    //            (int)current_raw_direction);
+    // log_printf("[TIME] %s", time_str);
 }
 
 /* =========================================================================

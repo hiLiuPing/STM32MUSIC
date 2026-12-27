@@ -199,12 +199,33 @@ static int32_t dac_bus_read(
 
 static uint8_t dac_volume_to_attenuation(uint8_t volume)
 {
+    uint32_t steps;
+
     if (volume > 100U)
     {
         volume = 100U;
     }
 
-    return (uint8_t)(((100U - volume) * 255U + 50U) / 100U);
+    if (volume >= 100U)
+    {
+        return 0x00U;                 /* 0 dB */
+    }
+    if (volume == 0U)
+    {
+        return 0xFFU;                 /* -127.5 dB，静音 */
+    }
+
+    /*
+     * DAC 音量为 0.5dB/步，线性衰减在音量较小时听感衰减过快（旧映射 60% 约
+     * -51dB，几乎听不到）。改为按 dB 线性：每 1% 约 0.8dB，0% -> -80dB，
+     * 100% -> 0dB。60% 约 -32dB、80% 约 -16dB，落回常用听音区间。
+     */
+    steps = ((uint32_t)(100U - volume) * 16U + 5U) / 10U;
+    if (steps > 0xFEU)
+    {
+        steps = 0xFEU;
+    }
+    return (uint8_t)steps;
 }
 
 
@@ -263,16 +284,23 @@ static int32_t dac_write_mute(
     uint8_t enable
 )
 {
+    uint8_t reg_val;
+
     if (app == NULL)
     {
         return APP_INVALID_PARAM;
     }
 
-    return (es9018k2m_update_bits(
+    /*
+     * Reg0x07: bit7 保留位默认/必须为 1，bit[1:0] = 左右声道 soft mute。
+     * 直接整字节写（本工程不改 filter_shape / iir_bw），避免读-改-写中一次
+     * I2C 读失败就导致静音/解除静音整体失败。
+     */
+    reg_val = (uint8_t)(0x80U | (enable ? 0x03U : 0x00U));
+    return (es9018k2m_write_reg(
                 &app->reg,
                 ES9018K2M_APP_REG_GENERAL,
-                0x03U,
-                enable ? 0x03U : 0x00U
+                reg_val
             ) == 0) ? APP_OK : APP_I2C_ERROR;
 }
 

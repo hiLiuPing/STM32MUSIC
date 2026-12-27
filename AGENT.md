@@ -195,3 +195,24 @@ TASK ──► (FreeRTOS 队列/信号量/延时)
 - `USER/APP/music_app.c`、`USER/APP/es9018k2m_app.c`、`USER/TASK/user_MusicTask.c` 等旧移植文件当前未纳入 EIDE 构建；启用前需补齐依赖（如 `music_fft_app.h`）并同步工程配置。
 - 目录 `USER/Middle/i2s_bus/` 内实际为 I2C 总线代码 `i2c_bus.c/.h`（历史命名，暂保留）。
 - `USER/Middle/LUMEN/` 下的 `widget/`、`fonts/`、`third_party/u8g2/` 属于框架运行所需，不视为项目页面；项目页面与移植层已全部移至 `USER/GUI/`。
+
+## 12. 音频硬件引脚与电平约定（ES9018K2M + 耳放）
+
+| 宏名 | 引脚 | 作用 | 正常 MP3 软解播放 | 蓝牙通道播放 |
+|---|---|---|---|---|
+| `SYS_CTRL_Pin` | PE0 | 蓝牙模块开关 | 低（关闭蓝牙） | 高（打开蓝牙） |
+| `DAC_CHOOSE_Pin` | PE14 | DAC 输入通道切换 | 低（选择 MP3 软解 I2S） | 高（选择蓝牙信号） |
+| `DAC_EN_Pin` | PE15 | DAC 通道输出开关 | 低（工作，有数据输出到 DAC） | 低（工作） |
+| `DAC_RST_Pin` | PD4 | DAC 硬件复位（低有效） | 高（工作时） | 高（工作时） |
+| `HPEN_Pin` | PD3 | 耳放静音/使能 | 高（有声音），低（静音无声） | 高（有声音） |
+
+约定：
+
+- **MP3 软解播放**：`SYS_CTRL=0`、`DAC_CHOOSE=0`、`DAC_EN=0`、`DAC_RST=1`、`HPEN=1`。
+- **蓝牙通道播放**：`DAC_CHOOSE=1`、`SYS_CTRL=1`、`DAC_EN=0`、`DAC_RST=1`、`HPEN=1`。
+- 禁止把 `DAC_EN` 拉高播放（拉高后没有数据输出到 DAC）；`HPEN` 拉低即耳放静音、无声音。
+- 上电时序（`user_HardwareInitTask.c`）：先 `DAC_CHOOSE=0`、`SYS_CTRL=0`、`DAC_EN=0`，再 `DAC_RST` 拉低 ≥10ms 后拉高完成硬复位，`HPEN` 默认拉低静音，等 I2S DMA 启动后再由 `DAC_App_SetMute(false)` 拉高。
+- ES9018K2M 上电默认就是最大音量且默认输入格式即 32bit I2S（Reg0x01=0x8C），**运行期不再通过 I2C 配置 DAC**：
+  - 静音/解除静音：`USER/APP/dac_app.c` 直接驱动 `HPEN_Pin`（高=出声，低=静音）；
+  - 音量调节：解码打包阶段在 `user_AudioTask.c` 里做软件数字增益（0~100 → Q15 增益，平方曲线，100=0dB，0=静音）；
+  - `DAC_App_Process()` 保持空实现，不再有 DAC 音量的 I2C 渐变。

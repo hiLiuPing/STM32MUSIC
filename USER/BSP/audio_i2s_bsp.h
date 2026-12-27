@@ -49,6 +49,9 @@ uint16_t *AudioBsp_GetBuffer(uint8_t half);     /* 半区长度 AUDIO_BSP_HALFWO
 void AudioBsp_PollErrors(void);
 uint32_t AudioBsp_GetDmaErrorCount(void);
 uint32_t AudioBsp_GetUnderrunCount(void);
+uint32_t AudioBsp_GetHalfIsrCount(void);
+uint32_t AudioBsp_GetFullIsrCount(void);
+uint32_t AudioBsp_GetIsrIgnoredCount(void);
 
 /* 填充两个 DMA 半区的可重复测试数据，不启动 DMA。 */
 void AudioBsp_FillTestPattern(uint8_t pattern, uint32_t sample_rate_hz);

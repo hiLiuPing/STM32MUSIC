@@ -22,7 +22,7 @@
  * 减少跨读边界的搬移与欠流。放 CCM（CPU 专用，不占 SRAM1，DMA 不访问）。 */
 #define AUDIO_IN_BUF_SIZE     4096U
 #define AUDIO_PROGRESS_MS     500U
-#define AUDIO_DAC_RETRY_MS    5000U   /* DAC 未就绪时每隔 5s 尝试重新初始化 */
+#define AUDIO_DAC_RETRY_MS    300U    /* DAC 未就绪时每隔 300ms 尝试重新初始化 */
 #define AUDIO_MAX_SAMPLES_PER_CH   1152U   /* MPEG1 Layer3 每帧最大 1152 样本/声道 */
 
 enum
@@ -69,6 +69,12 @@ static uint32_t s_ring_underrun_count = 0U;
 static uint32_t s_last_ring_log_ms = 0U;
 static uint32_t s_last_logged_rate = 0U;
 static uint32_t s_dac_retry_ms = 0U;
+/* 调试统计：peak 为自上次心跳以来输出样本绝对峰值（增益后）；
+ * s_last_hb_ms 心跳时间；s_last_wait_log_ms 等待数据日志节流 */
+static uint32_t s_peak = 0U;
+static uint32_t s_raw_peak = 0U;
+static uint32_t s_last_hb_ms = 0U;
+static uint32_t s_last_wait_log_ms = 0U;
 static int s_last_logged_chans = 0;
 static audio_cmd_t s_cmd;
 static music_event_t s_evt;
@@ -379,6 +385,17 @@ static int decode_next_frame(void)
     return rc;
 }
 
+/* 软件数字音量（Q15 增益，平方曲线：60%≈-8.9dB，80%≈-3.9dB，100%=0dB）。
+ * DAC 保持上电默认最大音量，不写 DAC 寄存器，音量在解码打包时按样本缩放。 */
+static int16_t audio_apply_gain(int16_t sample, int32_t gain_q15)
+{
+    if (gain_q15 >= 32767)
+    {
+        return sample;
+    }
+    return (int16_t)(((int32_t)sample * gain_q15) >> 15);
+}
+
 /* 填充一个 DMA 半区：AUDIO_BSP_SAMPLES_PER_CH 个立体声 32bit I2S 帧。
  * 每帧 4 个半字：[L_MSB, L_LSB, R_MSB, R_LSB]（STM32F4 I2S 先发 MSB，SPI_DR 只
  * 有 16bit，需两次写入）。16bit 解码样本直接作为高 16 位（左移 16 位），低 16 位补 0。
@@ -386,6 +403,18 @@ static int decode_next_frame(void)
 static int audio_fill_half(uint16_t *dst)
 {
     uint32_t filled = 0U;
+    uint32_t vol = DAC_App_GetVolume();
+    int32_t gain_q15;
+
+    if (vol > 100U)
+    {
+        vol = 100U;
+    }
+    gain_q15 = (int32_t)((vol * vol * 32767UL) / 10000UL);
+    if (gain_q15 > 32767)
+    {
+        gain_q15 = 32767;
+    }
 
     while (filled < AUDIO_BSP_SAMPLES_PER_CH)
     {
@@ -423,14 +452,36 @@ static int audio_fill_half(uint16_t *dst)
 
         for (i = 0U; i < avail; i++)
         {
-            uint16_t l = (uint16_t)s_stage[(s_stage_pos + i) * 2U];
-            uint16_t r = (uint16_t)s_stage[(s_stage_pos + i) * 2U + 1U];
+            int16_t raw_l = s_stage[(s_stage_pos + i) * 2U];
+            int16_t raw_r = s_stage[(s_stage_pos + i) * 2U + 1U];
+            int16_t sl = audio_apply_gain(raw_l, gain_q15);
+            int16_t sr = audio_apply_gain(raw_r, gain_q15);
             uint16_t *p = &dst[(filled + i) * AUDIO_BSP_HALFWORDS_PER_SAMPLE];
+            uint32_t al = (sl < 0) ? (uint32_t)(-(int32_t)sl) : (uint32_t)sl;
+            uint32_t ar = (sr < 0) ? (uint32_t)(-(int32_t)sr) : (uint32_t)sr;
+            uint32_t rl = (raw_l < 0) ? (uint32_t)(-(int32_t)raw_l) : (uint32_t)raw_l;
+            uint32_t rr = (raw_r < 0) ? (uint32_t)(-(int32_t)raw_r) : (uint32_t)raw_r;
 
-            p[0] = l;       /* L_MSB */
-            p[1] = 0U;      /* L_LSB */
-            p[2] = r;       /* R_MSB */
-            p[3] = 0U;      /* R_LSB */
+            if (al > s_peak)
+            {
+                s_peak = al;
+            }
+            if (ar > s_peak)
+            {
+                s_peak = ar;
+            }
+            if (rl > s_raw_peak)
+            {
+                s_raw_peak = rl;
+            }
+            if (rr > s_raw_peak)
+            {
+                s_raw_peak = rr;
+            }
+            p[0] = (uint16_t)sl;     /* L_MSB */
+            p[1] = 0U;               /* L_LSB */
+            p[2] = (uint16_t)sr;     /* R_MSB */
+            p[3] = 0U;               /* R_LSB */
         }
 
         filled += avail;
@@ -452,17 +503,34 @@ static int audio_fill_half(uint16_t *dst)
 }
 
 /* ================================================================ 播放控制 */
+/* 按当前输出状态同步 DAC 静音：只有 PLAYING 且未暂停才解除静音。
+ * DAC 发送失败会把自己标记为未就绪，主循环的 DAC 重试流程恢复后会再次调用本函数。 */
+static void audio_update_mute(void)
+{
+    bool want_mute = !(s_state == AUDIO_STATE_PLAYING && !s_paused);
+    int rc = DAC_App_SetMute(want_mute);
+
+    log_printf("[AUD] mute=%u st=%u pz=%u rc=%d\r\n",
+               want_mute ? 1U : 0U, (unsigned)s_state,
+               s_paused ? 1U : 0U, rc);
+    if (rc != 0)
+    {
+        log_printf("[AUDIO] dac mute=%u failed rc=%d ready=%u\r\n",
+                   want_mute ? 1U : 0U, rc, DAC_App_IsReady() ? 1U : 0U);
+    }
+}
+
 static void audio_finish_track(bool is_error, int code)
 {
     AudioBsp_Stop();
-    DAC_App_SetMute(true);
     s_state = AUDIO_STATE_IDLE;
     s_free_mask = 0U;
     s_prefill = 0U;
     s_eof_seen = false;
     s_drain = 0U;
-    log_printf("[AUDIO] track finish error=%d ring_min=%lu ring_underrun=%lu dma_error=%lu i2s_underrun=%lu\r\n",
-               is_error ? 1 : 0,
+    audio_update_mute();
+    log_printf("[AUDIO] track finish s=%lu err=%d code=%d ring_min=%lu ring_und=%lu dma_err=%lu i2s_und=%lu\r\n",
+               (unsigned long)s_session, is_error ? 1 : 0, code,
                (unsigned long)s_ring_min_used,
                (unsigned long)s_ring_underrun_count,
                (unsigned long)AudioBsp_GetDmaErrorCount(),
@@ -480,7 +548,6 @@ static void audio_finish_track(bool is_error, int code)
 static void audio_start_new(const audio_cmd_t *cmd)
 {
     AudioBsp_Stop();
-    DAC_App_SetMute(true);
 
     s_session = cmd->session;
     s_track_id = cmd->track_id;
@@ -493,7 +560,10 @@ static void audio_start_new(const audio_cmd_t *cmd)
     s_sample_rate = 0U;
     s_bitrate = 0U;
     s_decoded_samples = 0U;
+    s_peak = 0U;
+    s_raw_peak = 0U;
     s_last_progress_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    s_last_hb_ms = s_last_progress_ms;
     s_in_ptr = s_in_buf;
     s_in_left = 0;
     s_stage_pos = 0U;
@@ -501,23 +571,28 @@ static void audio_start_new(const audio_cmd_t *cmd)
     s_ring_min_used = 0xFFFFFFFFUL;
     s_ring_underrun_count = 0U;
     s_last_ring_log_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    s_last_wait_log_ms = s_last_ring_log_ms;
     s_last_logged_rate = 0U;
     s_last_logged_chans = 0;
 
     /* 重置 Helix 解码器（静态缓冲模式下会清空全部状态） */
     s_decoder = MP3InitDecoder();
+    audio_update_mute();        /* WAIT_START 状态保持静音，直到 DMA 真正启动 */
+    log_printf("[AUD] new s=%lu trk=%lu vol=%u ring_s=%lu\r\n",
+               (unsigned long)s_session, (unsigned long)s_track_id,
+               (unsigned)DAC_App_GetVolume(), (unsigned long)AudioRing_Session());
 }
 
 static void audio_stop(void)
 {
     AudioBsp_Stop();
-    DAC_App_SetMute(true);
     s_state = AUDIO_STATE_IDLE;
     s_prefill = 0U;
     s_free_mask = 0U;
     s_eof_seen = false;
     s_drain = 0U;
     s_paused = false;
+    audio_update_mute();
 }
 
 /* 预填充两个半区后启动 DMA；等待环形缓冲数据时保持 WAIT_START 状态 */
@@ -542,39 +617,69 @@ static void audio_prefill_step(void)
 
     if (s_prefill == 0U)
     {
+        uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+
         if (AudioRing_Session() != s_session)
         {
+            if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
+            {
+                s_last_wait_log_ms = now_ms;
+                log_printf("[AUD] pre0 wait ring s=%lu ring_s=%lu\r\n",
+                           (unsigned long)s_session,
+                           (unsigned long)AudioRing_Session());
+            }
             return;
         }
         rc = audio_fill_half(AudioBsp_GetBuffer(0U));
         if (rc == DEC_NEED_DATA)
         {
+            if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
+            {
+                s_last_wait_log_ms = now_ms;
+                log_printf("[AUD] pre0 need data s=%lu ring=%lu\r\n",
+                           (unsigned long)s_session,
+                           (unsigned long)AudioRing_Used());
+            }
             return;
         }
         if (rc != DEC_OK)
         {
+            log_printf("[AUD] pre0 fail rc=%d ring=%lu\r\n", rc,
+                       (unsigned long)AudioRing_Used());
             audio_finish_track(true, -40);
             return;
         }
         if (s_sample_rate == 0U)
         {
+            log_printf("[AUD] pre0 no rate rc=%d\r\n", rc);
             audio_finish_track(true, -41);
             return;
         }
+        log_printf("[AUD] pre0 ok rate=%lu peak=%lu\r\n",
+                   (unsigned long)s_sample_rate, (unsigned long)s_peak);
         if (AudioBsp_Config(s_sample_rate) != 0)
         {
+            log_printf("[AUD] cfg fail rate=%lu\r\n", (unsigned long)s_sample_rate);
             audio_finish_track(true, -42);
             return;
         }
         s_prefill = 1U;
-        send_event((uint8_t)MUSIC_EVT_TRACK_STARTED, s_sample_rate, s_bitrate);
     }
 
     if (s_prefill == 1U)
     {
+        uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+
         rc = audio_fill_half(AudioBsp_GetBuffer(1U));
         if (rc == DEC_NEED_DATA)
         {
+            if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
+            {
+                s_last_wait_log_ms = now_ms;
+                log_printf("[AUD] pre1 need data s=%lu ring=%lu\r\n",
+                           (unsigned long)s_session,
+                           (unsigned long)AudioRing_Used());
+            }
             return;
         }
         if (rc == DEC_EOF)
@@ -583,26 +688,45 @@ static void audio_prefill_step(void)
                    (size_t)AUDIO_BSP_HALFWORDS_PER_HALF * sizeof(uint16_t));
             s_eof_seen = true;
             s_drain = 1U;
+            log_printf("[AUD] pre1 eof s=%lu\r\n", (unsigned long)s_session);
         }
         else if (rc != DEC_OK)
         {
+            log_printf("[AUD] pre1 fail rc=%d\r\n", rc);
             audio_finish_track(true, -43);
             return;
         }
+        log_printf("[AUD] pre1 ok rc=%d peak=%lu\r\n", rc, (unsigned long)s_peak);
         s_prefill = 2U;
     }
 #endif
 
     if (s_prefill == 2U)
     {
+        uint8_t vol = DAC_App_GetVolume();
+        uint32_t gain;
+
+        if (vol > 100U)
+        {
+            vol = 100U;
+        }
+        gain = ((uint32_t)vol * (uint32_t)vol * 32767UL) / 10000UL;
         if (AudioBsp_Start() != 0)
         {
+            log_printf("[AUD] start fail\r\n");
             audio_finish_track(true, -44);
             return;
         }
         s_state = AUDIO_STATE_PLAYING;
-        DAC_App_SetMute(false);
         s_free_mask = 0U;
+        s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        audio_update_mute();    /* 先启动 I2S DMA 再解除静音（HPEN 拉高），避免启动瞬间杂音与静默错位 */
+        log_printf("[AUD] playing s=%lu rate=%lu vol=%u gain=%lu pk=%lu raw=%lu\r\n",
+                   (unsigned long)s_session, (unsigned long)s_sample_rate,
+                   (unsigned)vol, (unsigned long)gain,
+                   (unsigned long)s_peak, (unsigned long)s_raw_peak);
+        DAC_App_LogPins();
+        send_event((uint8_t)MUSIC_EVT_TRACK_STARTED, s_sample_rate, s_bitrate);
     }
 }
 
@@ -641,6 +765,15 @@ static void audio_refill_halves(void)
             {
                 /* 环形缓冲暂时为空：保留待填充标记，等新数据通知后重试
                  * （此时 DMA 仍循环旧数据，可能短暂重复） */
+                uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+                if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
+                {
+                    s_last_wait_log_ms = now_ms;
+                    log_printf("[AUD] refill wait s=%lu half=%u fm=%lu ring=%lu\r\n",
+                               (unsigned long)s_session, (unsigned)half,
+                               (unsigned long)s_free_mask,
+                               (unsigned long)AudioRing_Used());
+                }
                 break;
             }
             else if (rc == DEC_EOF)
@@ -649,11 +782,13 @@ static void audio_refill_halves(void)
                 s_free_mask &= ~bit;
                 s_eof_seen = true;
                 s_drain = 1U;
+                log_printf("[AUD] refill eof s=%lu half=%u\r\n",
+                           (unsigned long)s_session, (unsigned)half);
                 break;
             }
             else
             {
-                log_printf("[AUDIO] decode error\r\n");
+                log_printf("[AUD] decode error rc=%d half=%u\r\n", rc, (unsigned)half);
                 audio_finish_track(true, -45);
                 break;
             }
@@ -661,39 +796,85 @@ static void audio_refill_halves(void)
     }
 }
 
-static void handle_cmd(const audio_cmd_t *cmd)
+/* 返回 true 表示输出通道被重建/停止，调用方应丢弃本轮残留的 DMA 半区通知 */
+static bool handle_cmd(const audio_cmd_t *cmd)
 {
+    bool transport_changed = false;
+
     switch ((audio_cmd_type_t)cmd->type)
     {
     case AUDIO_CMD_START:
+        log_printf("[AUDIO] start session=%lu track=%lu cur=%lu st=%u pz=%u\r\n",
+                   (unsigned long)cmd->session, (unsigned long)cmd->track_id,
+                   (unsigned long)s_session, (unsigned)s_state,
+                   s_paused ? 1U : 0U);
         audio_start_new(cmd);
+        transport_changed = true;
         break;
     case AUDIO_CMD_STOP:
+        /* 允许 MusicMgr_Stop 使用“递增后的新 session”，但忽略来自旧会话的滞后停止 */
+        if (cmd->session != 0U && (int32_t)(cmd->session - s_session) < 0)
+        {
+            log_printf("[AUDIO] ignore stale stop session=%lu cur=%lu\r\n",
+                       (unsigned long)cmd->session, (unsigned long)s_session);
+            break;
+        }
+        log_printf("[AUDIO] stop session=%lu cur=%lu st=%u\r\n",
+                   (unsigned long)cmd->session, (unsigned long)s_session,
+                   (unsigned)s_state);
         audio_stop();
+        transport_changed = true;
         break;
     case AUDIO_CMD_PAUSE:
+        if (cmd->session != 0U && cmd->session != s_session)
+        {
+            log_printf("[AUD] ignore stale pause s=%lu cur=%lu\r\n",
+                       (unsigned long)cmd->session, (unsigned long)s_session);
+            break;
+        }
         if (s_state == AUDIO_STATE_PLAYING || s_state == AUDIO_STATE_WAIT_START)
         {
-            s_paused = true;
-            DAC_App_SetMute(true);
-        }
-        break;
-    case AUDIO_CMD_RESUME:
-        if (s_paused)
-        {
-            s_paused = false;
-            if (s_state == AUDIO_STATE_PLAYING)
+            if (!s_paused)
             {
-                DAC_App_SetMute(false);
+                s_paused = true;
+                log_printf("[AUDIO] pause session=%lu st=%u\r\n",
+                           (unsigned long)s_session, (unsigned)s_state);
+                audio_update_mute();
             }
         }
         break;
-    case AUDIO_CMD_SET_VOLUME:
-        DAC_App_SetVolume((uint8_t)((cmd->arg32 > 100U) ? 100U : cmd->arg32));
+    case AUDIO_CMD_RESUME:
+        if (cmd->session != 0U && cmd->session != s_session)
+        {
+            log_printf("[AUD] ignore stale resume s=%lu cur=%lu\r\n",
+                       (unsigned long)cmd->session, (unsigned long)s_session);
+            break;
+        }
+        if (s_paused)
+        {
+            s_paused = false;
+            log_printf("[AUDIO] resume session=%lu state=%d\r\n",
+                       (unsigned long)s_session, (int)s_state);
+            audio_update_mute();
+        }
+        else
+        {
+            log_printf("[AUD] resume ignored: not paused s=%lu\r\n",
+                       (unsigned long)s_session);
+        }
         break;
+    case AUDIO_CMD_SET_VOLUME:
+    {
+        uint8_t v = (uint8_t)((cmd->arg32 > 100U) ? 100U : cmd->arg32);
+        DAC_App_SetVolume(v);
+        log_printf("[AUDIO] volume=%u gain=%lu\r\n", (unsigned)v,
+                   (unsigned long)(((uint32_t)v * (uint32_t)v * 32767UL) / 10000UL));
+        break;
+    }
     default:
         break;
     }
+    return transport_changed;
 }
 
 /* ================================================================ DMA ISR 回调 */
@@ -744,10 +925,13 @@ void AudioTask(void *argument)
     {
         log_printf("[AUDIO] task start, decoder ready\r\n");
     }
+    DAC_App_LogPins();
+    s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 
     for (;;)
     {
         uint32_t bits = 0U;
+        bool transport_changed = false;
 
         (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &bits, pdMS_TO_TICKS(4U));
 
@@ -755,13 +939,22 @@ void AudioTask(void *argument)
         {
             while (xQueueReceive(audio_cmd_queue, &s_cmd, 0U) == pdTRUE)
             {
-                handle_cmd(&s_cmd);
+                if (handle_cmd(&s_cmd))
+                {
+                    transport_changed = true;
+                }
             }
+        }
+
+        if (transport_changed)
+        {
+            /* 切歌/停止前残留的半区完成通知属于旧 DMA 周期，不能用来填充新半区 */
+            bits &= ~(AUDIO_NOTIFY_HALF0 | AUDIO_NOTIFY_HALF1);
         }
 
         DAC_App_Process();
 
-        /* DAC 未就绪（如 I2C 偶发 NACK 导致启动失败）时周期性重试初始化 */
+        /* DAC 未就绪（I2C 偶发 NACK/状态错误）时周期性重试初始化 */
         if (!DAC_App_IsReady())
         {
             uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -771,10 +964,9 @@ void AudioTask(void *argument)
                 if (DAC_App_Init() == 0)
                 {
                     log_printf("[AUDIO] dac re-init ok, ready\r\n");
-                    if (s_state == AUDIO_STATE_PLAYING && !s_paused)
-                    {
-                        DAC_App_SetMute(false);
-                    }
+                    /* 重新初始化后按当前播放/暂停状态恢复静音与目标音量 */
+                    DAC_App_SetVolume(DAC_App_GetVolume());
+                    audio_update_mute();
                 }
             }
         }
@@ -804,6 +996,28 @@ void AudioTask(void *argument)
                 {
                     audio_refill_halves();
                 }
+            }
+        }
+
+        /* 播放心跳（每 1s）：DMA 半区/全区中断计数、当前输出峰值、环形缓冲余量，
+         * 用于确认 DMA 是否真的在循环搬运、输出数据是否非零、以及是否欠流。 */
+        if (s_state == AUDIO_STATE_PLAYING && !s_paused)
+        {
+            uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+            if ((uint32_t)(now_ms - s_last_hb_ms) >= 1000U)
+            {
+                s_last_hb_ms = now_ms;
+                log_printf("[AUD] hb s=%lu h=%lu/%lu ig=%lu pk=%lu raw=%lu r=%lu fm=%lu\r\n",
+                           (unsigned long)s_session,
+                           (unsigned long)AudioBsp_GetHalfIsrCount(),
+                           (unsigned long)AudioBsp_GetFullIsrCount(),
+                           (unsigned long)AudioBsp_GetIsrIgnoredCount(),
+                           (unsigned long)s_peak,
+                           (unsigned long)s_raw_peak,
+                           (unsigned long)AudioRing_Used(),
+                           (unsigned long)s_free_mask);
+                s_peak = 0U;
+                s_raw_peak = 0U;
             }
         }
     }

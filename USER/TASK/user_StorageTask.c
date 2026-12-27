@@ -100,6 +100,7 @@ static void stream_close(void)
     {
         (void)f_close(&s_stream_file);
         s_stream_open = false;
+        log_printf("[RING] close\r\n");
     }
     s_stream_eof = true;
     AudioRing_SetEof(true);
@@ -300,6 +301,7 @@ static void handle_stream_play(void)
 
     stream_close();
     AudioRing_Begin(session);
+    log_printf("[RING] begin s=%lu\r\n", (unsigned long)session);
     s_stream_session = session;
     s_stream_track = track_id;
 

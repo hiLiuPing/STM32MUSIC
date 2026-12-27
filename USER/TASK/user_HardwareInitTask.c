@@ -14,7 +14,6 @@
 #include "sd_nand_app.h"
 #include "usb_msc_app.h"
 #include "dac_app.h"
-#include "es9018k2m_app.h"
 
 static void Hardware_LogDacPowerPins(void)
 {
@@ -81,16 +80,16 @@ HAL_Delay(10);
 HAL_GPIO_WritePin(GPIOE, SYS_CTRL_Pin, GPIO_PIN_RESET);
 HAL_GPIO_WritePin(GPIOE, DAC_EN_Pin, GPIO_PIN_RESET);
 HAL_Delay(10);
-    /* RESETB 低电平有效：先拉低产生一次可靠硬复位，再释放 */
+    /* RESETB 低电平有效：先拉低产生一次可靠硬复位，再释放；HPEN 先保持低（耳放静音，
+     * 等 AudioTask 启动 I2S DMA 后再由 DAC_App_SetMute(false) 拉高） */
     HAL_GPIO_WritePin(GPIOD, DAC_RST_Pin, GPIO_PIN_RESET);
     HAL_Delay(10);
     HAL_GPIO_WritePin(GPIOD, DAC_RST_Pin, GPIO_PIN_SET);
     HAL_Delay(20);
-    HAL_GPIO_WritePin(GPIOD, HPEN_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GPIOD, HPEN_Pin, GPIO_PIN_RESET);
 
-    // Hardware_LogDacPowerPins();
-
-    /* DAC（ES9018K2M）初始化：I2C1 控制音量/格式，I2S 数据由 AudioTask 输出 */
+    /* 音频通道与 DAC/耳放引脚（SYS_CTRL=0 关蓝牙, DAC_CHOOSE=0 选 MP3, DAC_EN=0 输出开,
+     * DAC_RST=1, HPEN=0 静音）。DAC 不上电重新配置，保持默认最大音量，音量由软件增益控制 */
     if (DAC_App_Init() != 0)
     {
         log_printf("[INIT] dac app init failed\r\n");
