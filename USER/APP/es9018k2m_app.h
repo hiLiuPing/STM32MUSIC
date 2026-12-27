@@ -72,7 +72,7 @@ typedef struct
 
     uint8_t soft_start_time;    /* 0~20 */
 
-    uint32_t mclk_hz;           /* DAC MCLK 频率 */
+    uint32_t mclk_hz;           /* 软件 soft-start 估算用频率；不控制 I2S MCLK 输出 */
 
     uint16_t volume_step_ms;    /* 音量渐变间隔 */
 

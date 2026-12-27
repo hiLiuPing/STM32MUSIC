@@ -24,6 +24,10 @@ extern "C" {
 /* 消息队列 */
 extern QueueHandle_t Key_Power_queue;   /* KeyTask -> 按键事件（key_event_t） */
 extern QueueHandle_t LED_cmd_queue;     /* 按键/应用 -> LED 灯效命令（LED_EVT_t） */
+extern QueueHandle_t storage_cmd_queue; /* UI/MusicManager -> StorageTask（storage_cmd_t） */
+extern QueueHandle_t storage_resp_queue;/* StorageTask -> UI（storage_resp_t） */
+extern QueueHandle_t audio_cmd_queue;   /* MusicManager -> AudioTask（audio_cmd_t） */
+extern QueueHandle_t music_evt_queue;   /* AudioTask/StorageTask -> MusicManager（music_event_t） */
 
 /* 任务句柄 */
 extern TaskHandle_t HardwareInitTaskHandle;
@@ -32,6 +36,8 @@ extern TaskHandle_t KeyManllegeTaskHandle;
 extern TaskHandle_t LEDTaskHandle;
 extern TaskHandle_t AppDataTaskHandle;
 extern TaskHandle_t UITaskHandle;
+extern TaskHandle_t StorageTaskHandle;
+extern TaskHandle_t AudioTaskHandle;
 
 /* 硬件初始化完成标志：业务任务可等待该标志后再访问外设。 */
 extern volatile uint8_t g_system_hw_ready;

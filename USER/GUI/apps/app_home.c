@@ -9,9 +9,10 @@
 #include "apps.h"
 #include "lm_fonts.h"
 #include "lm_icons.h"
+#include "gui_icons.h"
 #include "lm_math.h"
 
-#define N       5
+#define N       6
 #define CY      72.f
 #define SPACING 86.f
 #define BIG     54.f
@@ -23,6 +24,7 @@ typedef struct { const char *label; lm_icon_fn icon; lm_page_t *(*open)(void); }
 static const item_t ITEMS[N] = {
     { "Clock",    lm_icon_clock,    app_clock },
     { "Music",    lm_icon_music,    app_music },
+    { "Files",    lm_icon_files,    app_files },
     { "Monitor",  lm_icon_monitor,  app_monitor },
     { "Settings", lm_icon_settings, app_settings },
     { "About",    lm_icon_about,    app_about },

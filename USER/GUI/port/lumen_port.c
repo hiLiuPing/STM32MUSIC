@@ -18,6 +18,7 @@
 #include "lumen_port.h"
 
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -32,6 +33,9 @@
 #include "apps.h"
 #include "lm_config.h"
 #include "usb_msc_app.h"
+#include "music_manager.h"
+#include "lm_overlay.h"
+#include "user_StorageTask.h"
 
 /* ================================================================ 配置 */
 
@@ -257,6 +261,7 @@ int Lumen_PortInit(void)
     /* lm_ui_init 里会先 set_power(false)，此时 s_panel_power_ready=false 被忽略 */
     lm_ui_init(&s_ui, &port, app_defaults, S_COUNT);
     s_panel_power_ready = true;
+    app_init_hooks(&s_ui);
 
     /* 启动页面（boot）前先确保显示开，随后 lm_wake 会再发一次 0x29（幂等） */
     ST7305_DisplayOn(true);
@@ -275,10 +280,29 @@ void Lumen_Tick(void)
     {
         return;
     }
-    /* 电脑端“安全弹出”后 usb_msc_app 会自动退出 U 盘模式，这里把设置开关同步回关闭。 */
+    /* 电脑端“安全弹出”后 usb_msc_app 会自动退出 U 盘模式，这里把设置开关同步回关闭并恢复存储任务。 */
     if (s_ui.settings.v[S_USB] != 0 && USB_MSC_App_IsEnabled() == 0)
     {
         lm_setting_set(&s_ui, S_USB, 0);
+        StorageTask_ResumeFromUsb();
+    }
+    /* 消费解码/存储事件，驱动播放状态机（自动下一曲等） */
+    MusicMgr_Tick();
+    {
+        int rr = 0;
+        if (MusicMgr_PollRebuildDone(&rr) != 0)
+        {
+            if (rr == 0)
+            {
+                lm_toast(&s_ui, "Index rebuilt", LM_ICON_CHECK);
+            }
+            else
+            {
+                char msg[24];
+                snprintf(msg, sizeof(msg), "Index failed %d", rr);
+                lm_toast(&s_ui, msg, LM_ICON_INFO);
+            }
+        }
     }
     lm_ui_tick(&s_ui);
 }

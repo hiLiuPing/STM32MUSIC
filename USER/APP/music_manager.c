@@ -1,0 +1,584 @@
+#include "music_manager.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+#include "user_TasksInit.h"
+#include "user_StorageTask.h"
+#include "storage_service.h"
+#include "audio_service.h"
+#include "music_event.h"
+
+/* ================================================================ 内部状态 */
+static MusicState_t s_state;
+static PlaySourceType_t s_source = PLAY_SOURCE_ALL;
+static PlayMode_t s_mode = PLAY_MODE_ORDER;
+static uint8_t s_volume = 60U;
+static uint32_t s_session = 0U;
+static uint32_t s_queue_index = 0U;
+static uint16_t s_shuffle_bag[MUSIC_MAX_TRACKS];
+static bool s_shuffle_ready = false;
+static uint32_t s_rng = 0x12345678UL;
+
+static bool s_rebuilding = false;
+static bool s_rebuild_done_flag = false;
+static int s_rebuild_result = 0;
+
+/* UI 任务单线程调用，静态收发缓冲节省栈空间 */
+static storage_cmd_t s_scmd;
+static audio_cmd_t s_acmd;
+
+/* ================================================================ 工具 */
+static uint32_t next_rand(void)
+{
+    s_rng ^= s_rng << 13;
+    s_rng ^= s_rng >> 17;
+    s_rng ^= s_rng << 5;
+    return s_rng;
+}
+
+static uint32_t queue_total(void)
+{
+    uint32_t n;
+
+    if (!StorageTask_IsLibraryValid())
+    {
+        return 0U;
+    }
+    n = StorageTask_GetLibrarySongCount();
+    if (n > MUSIC_MAX_TRACKS)
+    {
+        n = MUSIC_MAX_TRACKS;
+    }
+    return n;
+}
+
+static void shuffle_build(uint32_t keep_index, uint32_t keep_song)
+{
+    uint32_t n = queue_total();
+    uint32_t i;
+    uint32_t j;
+    uint16_t tmp;
+
+    if (n > MUSIC_MAX_TRACKS)
+    {
+        n = MUSIC_MAX_TRACKS;
+    }
+    for (i = 0U; i < n; i++)
+    {
+        s_shuffle_bag[i] = (uint16_t)i;
+    }
+    for (i = n; i > 1U; i--)
+    {
+        j = next_rand() % i;
+        tmp = s_shuffle_bag[i - 1U];
+        s_shuffle_bag[i - 1U] = s_shuffle_bag[j];
+        s_shuffle_bag[j] = tmp;
+    }
+    s_shuffle_ready = true;
+
+    /* 让当前曲目保持在当前队列下标，避免切换随机模式时跳歌 */
+    if (keep_index < n)
+    {
+        for (i = 0U; i < n; i++)
+        {
+            if (s_shuffle_bag[i] == (uint16_t)keep_song)
+            {
+                tmp = s_shuffle_bag[keep_index];
+                s_shuffle_bag[keep_index] = s_shuffle_bag[i];
+                s_shuffle_bag[i] = tmp;
+                break;
+            }
+        }
+    }
+}
+
+static uint32_t queue_song_at(uint32_t index, uint32_t total)
+{
+    if (index >= total)
+    {
+        return 0U;
+    }
+    if (s_mode == PLAY_MODE_SHUFFLE)
+    {
+        if (!s_shuffle_ready)
+        {
+            shuffle_build(index, index);
+        }
+        return (uint32_t)s_shuffle_bag[index];
+    }
+    return index;
+}
+
+static void send_storage_cmd(uint8_t type, uint32_t arg32, uint32_t session, uint32_t track_id)
+{
+    if (storage_cmd_queue == NULL)
+    {
+        return;
+    }
+    memset(&s_scmd, 0, sizeof(s_scmd));
+    s_scmd.type = type;
+    s_scmd.arg32 = arg32;
+    s_scmd.session = session;
+    s_scmd.track_id = track_id;
+    (void)xQueueSend(storage_cmd_queue, &s_scmd, pdMS_TO_TICKS(100U));
+}
+
+static void send_audio_cmd(uint8_t type, uint32_t arg32, uint32_t session, uint32_t track_id)
+{
+    if (audio_cmd_queue == NULL)
+    {
+        return;
+    }
+    memset(&s_acmd, 0, sizeof(s_acmd));
+    s_acmd.type = type;
+    s_acmd.arg32 = arg32;
+    s_acmd.session = session;
+    s_acmd.track_id = track_id;
+    (void)xQueueSend(audio_cmd_queue, &s_acmd, pdMS_TO_TICKS(100U));
+}
+
+static void start_track(uint32_t index)
+{
+    uint32_t total;
+    uint32_t song_id;
+
+    if (s_rebuilding)
+    {
+        return;
+    }
+    total = queue_total();
+    if (total == 0U)
+    {
+        s_state.playing = false;
+        s_state.paused = false;
+        s_state.buffering = false;
+        s_state.error = true;
+        return;
+    }
+    if (index >= total)
+    {
+        index = 0U;
+    }
+
+    if (s_mode == PLAY_MODE_SHUFFLE && !s_shuffle_ready)
+    {
+        shuffle_build(index, index);
+    }
+    song_id = queue_song_at(index, total);
+
+    s_session++;
+    if (s_session == 0U)
+    {
+        s_session = 1U;
+    }
+    s_queue_index = index;
+
+    s_state.session_id = s_session;
+    s_state.track_id = s_session;
+    s_state.song_id = song_id;
+    s_state.current_index = index;
+    s_state.playlist_count = total;
+    s_state.playing = true;
+    s_state.paused = false;
+    s_state.buffering = true;
+    s_state.error = false;
+    s_state.position_ms = 0U;
+    s_state.duration_ms = 0U;
+    s_state.sample_rate = 0U;
+    snprintf(s_state.title, sizeof(s_state.title), "Loading...");
+
+    send_storage_cmd((uint8_t)STORAGE_CMD_STREAM_PLAY, song_id, s_session, s_session);
+    send_audio_cmd((uint8_t)AUDIO_CMD_START, 0U, s_session, s_session);
+}
+
+/* ================================================================ 事件处理 */
+static void handle_event(const music_event_t *evt)
+{
+    switch ((music_evt_type_t)evt->type)
+    {
+    case MUSIC_EVT_TRACK_LOADED:
+        if (evt->session != s_state.session_id)
+        {
+            break;
+        }
+        if (evt->title[0] != '\0')
+        {
+            snprintf(s_state.title, sizeof(s_state.title), "%s", evt->title);
+        }
+        s_state.duration_ms = evt->value;
+        s_state.position_ms = 0U;
+        break;
+
+    case MUSIC_EVT_TRACK_STARTED:
+        if (evt->session != s_state.session_id)
+        {
+            break;
+        }
+        s_state.buffering = false;
+        s_state.playing = true;
+        s_state.error = false;
+        s_state.sample_rate = evt->value;
+        break;
+
+    case MUSIC_EVT_PROGRESS:
+        if (evt->session != s_state.session_id || evt->track_id != s_state.track_id)
+        {
+            break;
+        }
+        s_state.position_ms = evt->value;
+        if (s_state.duration_ms == 0U && evt->aux != 0U)
+        {
+            (void)evt->aux;
+        }
+        break;
+
+    case MUSIC_EVT_TRACK_END:
+        if (evt->session != s_state.session_id || evt->track_id != s_state.track_id)
+        {
+            break;
+        }
+        if (!s_state.playing)
+        {
+            break;
+        }
+        {
+            uint32_t total = queue_total();
+            uint32_t next;
+
+            if (total == 0U)
+            {
+                s_state.playing = false;
+                break;
+            }
+            if (s_mode == PLAY_MODE_REPEAT_ONE)
+            {
+                start_track(s_queue_index);
+                break;
+            }
+            next = s_queue_index + 1U;
+            if (next >= total)
+            {
+                if (s_mode == PLAY_MODE_ORDER)
+                {
+                    s_state.playing = false;
+                    s_state.paused = false;
+                    s_state.buffering = false;
+                    s_state.position_ms = s_state.duration_ms;
+                    break;
+                }
+                next = 0U;
+                if (s_mode == PLAY_MODE_SHUFFLE)
+                {
+                    shuffle_build(0U, queue_song_at(0U, total));
+                }
+            }
+            start_track(next);
+        }
+        break;
+
+    case MUSIC_EVT_ERROR:
+        if (evt->session != 0U && evt->session != s_state.session_id)
+        {
+            break;
+        }
+        s_state.error = true;
+        s_state.buffering = false;
+        s_state.playing = false;
+        s_state.paused = false;
+        break;
+
+    case MUSIC_EVT_REBUILD_DONE:
+        s_rebuilding = false;
+        s_rebuild_result = (int)evt->value;
+        s_rebuild_done_flag = true;
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* ================================================================ 初始化 / Tick */
+void MusicMgr_Init(void)
+{
+    memset(&s_state, 0, sizeof(s_state));
+    s_source = PLAY_SOURCE_ALL;
+    s_mode = PLAY_MODE_ORDER;
+    s_volume = 60U;
+    s_session = 0U;
+    s_queue_index = 0U;
+    s_shuffle_ready = false;
+    s_rebuilding = false;
+    s_rebuild_done_flag = false;
+    s_rebuild_result = 0;
+    s_state.play_mode = (uint8_t)s_mode;
+    s_state.volume = s_volume;
+    s_rng = (uint32_t)xTaskGetTickCount() | 0x1UL;
+}
+
+void MusicMgr_Tick(void)
+{
+    music_event_t evt;
+
+    if (music_evt_queue == NULL)
+    {
+        return;
+    }
+    while (xQueueReceive(music_evt_queue, &evt, 0U) == pdTRUE)
+    {
+        handle_event(&evt);
+    }
+}
+
+/* ================================================================ 播放控制 */
+void MusicMgr_PlayAll(void)
+{
+    uint32_t total = queue_total();
+
+    if (total == 0U)
+    {
+        s_state.error = true;
+        s_state.playing = false;
+        return;
+    }
+    s_source = PLAY_SOURCE_ALL;
+    if (s_mode == PLAY_MODE_SHUFFLE)
+    {
+        shuffle_build(0U, 0U);
+    }
+    start_track(0U);
+}
+
+void MusicMgr_Toggle(void)
+{
+    if (s_state.playing)
+    {
+        if (s_state.paused)
+        {
+            MusicMgr_Resume();
+        }
+        else
+        {
+            MusicMgr_Pause();
+        }
+    }
+    else
+    {
+        if (queue_total() > 0U)
+        {
+            start_track((s_queue_index < queue_total()) ? s_queue_index : 0U);
+        }
+        else
+        {
+            MusicMgr_PlayAll();
+        }
+    }
+}
+
+void MusicMgr_Pause(void)
+{
+    if (s_state.playing && !s_state.paused)
+    {
+        send_audio_cmd((uint8_t)AUDIO_CMD_PAUSE, 0U, s_state.session_id, s_state.track_id);
+        s_state.paused = true;
+    }
+}
+
+void MusicMgr_Resume(void)
+{
+    if (s_state.playing && s_state.paused)
+    {
+        send_audio_cmd((uint8_t)AUDIO_CMD_RESUME, 0U, s_state.session_id, s_state.track_id);
+        s_state.paused = false;
+    }
+}
+
+void MusicMgr_Next(void)
+{
+    uint32_t total = queue_total();
+    uint32_t next;
+
+    if (total == 0U || s_rebuilding)
+    {
+        return;
+    }
+    if (!s_state.playing)
+    {
+        start_track(0U);
+        return;
+    }
+    if (s_mode == PLAY_MODE_SHUFFLE)
+    {
+        next = s_queue_index + 1U;
+        if (next >= total)
+        {
+            shuffle_build(0U, 0U);
+            next = 0U;
+        }
+    }
+    else
+    {
+        next = s_queue_index + 1U;
+        if (next >= total)
+        {
+            next = 0U;
+        }
+    }
+    start_track(next);
+}
+
+void MusicMgr_Prev(void)
+{
+    uint32_t total = queue_total();
+    uint32_t prev;
+
+    if (total == 0U || s_rebuilding)
+    {
+        return;
+    }
+    if (!s_state.playing)
+    {
+        start_track(0U);
+        return;
+    }
+    if (s_queue_index == 0U)
+    {
+        prev = total - 1U;
+    }
+    else
+    {
+        prev = s_queue_index - 1U;
+    }
+    start_track(prev);
+}
+
+void MusicMgr_Stop(void)
+{
+    /* 使旧会话事件失效 */
+    s_session++;
+    if (s_session == 0U)
+    {
+        s_session = 1U;
+    }
+    s_state.session_id = s_session;
+    s_state.track_id = s_session;
+    s_state.playing = false;
+    s_state.paused = false;
+    s_state.buffering = false;
+    s_state.position_ms = 0U;
+
+    send_audio_cmd((uint8_t)AUDIO_CMD_STOP, 0U, s_session, s_session);
+    send_storage_cmd((uint8_t)STORAGE_CMD_STREAM_STOP, 0U, s_session, s_session);
+}
+
+void MusicMgr_SetMode(uint8_t mode)
+{
+    if (mode >= (uint8_t)PLAY_MODE_COUNT)
+    {
+        mode = 0U;
+    }
+    s_mode = (PlayMode_t)mode;
+    s_state.play_mode = mode;
+    if (s_mode == PLAY_MODE_SHUFFLE)
+    {
+        uint32_t total = queue_total();
+        uint32_t keep_song = (s_state.playing && total > 0U) ? s_state.song_id : 0U;
+        uint32_t keep_index = s_queue_index;
+        shuffle_build(keep_index, keep_song);
+    }
+}
+
+uint8_t MusicMgr_GetMode(void)
+{
+    return (uint8_t)s_mode;
+}
+
+void MusicMgr_SetVolume(uint8_t volume)
+{
+    if (volume > 100U)
+    {
+        volume = 100U;
+    }
+    s_volume = volume;
+    s_state.volume = volume;
+    send_audio_cmd((uint8_t)AUDIO_CMD_SET_VOLUME, volume, s_state.session_id, s_state.track_id);
+}
+
+uint8_t MusicMgr_GetVolume(void)
+{
+    return s_volume;
+}
+
+void MusicMgr_GetState(MusicState_t *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+    *out = s_state;
+    if (out->playlist_count == 0U)
+    {
+        uint32_t n = queue_total();
+        if (n > 0U)
+        {
+            out->playlist_count = n;
+        }
+    }
+}
+
+/* ================================================================ 索引重建 */
+int MusicMgr_RebuildLibrary(void)
+{
+    if (s_rebuilding)
+    {
+        return -1;
+    }
+    if (s_state.playing)
+    {
+        MusicMgr_Stop();
+        vTaskDelay(pdMS_TO_TICKS(30U));     /* 给 StorageTask 处理停止命令的时间 */
+    }
+    s_rebuilding = true;
+    s_rebuild_done_flag = false;
+    s_rebuild_result = 0;
+    send_storage_cmd((uint8_t)STORAGE_CMD_REBUILD_DB, 0U, 0U, 0U);
+    return 0;
+}
+
+bool MusicMgr_IsRebuilding(void)
+{
+    return s_rebuilding;
+}
+
+uint32_t MusicMgr_GetRebuildScanned(void)
+{
+    return StorageTask_GetRebuildScanned();
+}
+
+int MusicMgr_PollRebuildDone(int *result)
+{
+    if (!s_rebuild_done_flag)
+    {
+        return 0;
+    }
+    s_rebuild_done_flag = false;
+    if (result != NULL)
+    {
+        *result = s_rebuild_result;
+    }
+    return 1;
+}
+
+bool MusicMgr_IsLibraryValid(void)
+{
+    return StorageTask_IsLibraryValid();
+}
+
+uint32_t MusicMgr_GetLibrarySongCount(void)
+{
+    return StorageTask_GetLibrarySongCount();
+}

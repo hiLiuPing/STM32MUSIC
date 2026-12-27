@@ -24,6 +24,7 @@ virtualFolder:
                 - path: Core/Src/gpio.c
                 - path: Core/Src/i2c.c
                 - path: Core/Src/i2s.c
+                - path: Core/Src/dma.c
                 - path: Core/Src/rtc.c
                 - path: Core/Src/spi.c
                 - path: Core/Src/tim.c
@@ -46,6 +47,8 @@ virtualFolder:
                 - path: USER/BSP/sd_nand.c
                 - path: USER/BSP/sd_nand_diskio.c
                 - path: USER/BSP/fatfs_sync.c
+                - path: USER/BSP/audio_i2s_bsp.c
+                - path: USER/BSP/es9018k2m_reg.c
               folders: []
             - name: APP
               files:
@@ -54,6 +57,9 @@ virtualFolder:
                 - path: USER/APP/sensors_app.c
                 - path: USER/APP/sd_nand_app.c
                 - path: USER/APP/usb_msc_app.c
+                - path: USER/APP/dac_app.c
+                - path: USER/APP/es9018k2m_app.c
+                - path: USER/APP/music_manager.c
               folders: []
             - name: USB_DEVICE
               files:
@@ -75,6 +81,8 @@ virtualFolder:
                 - path: USER/TASK/user_LEDTask.c
                 - path: USER/TASK/user_AppDataTask.c
                 - path: USER/TASK/user_UITask.c
+                - path: USER/TASK/user_StorageTask.c
+                - path: USER/TASK/user_AudioTask.c
               folders: []
             - name: FreeRTOS
               files:
@@ -238,6 +246,36 @@ virtualFolder:
                     - path: USER/Middle/LUMEN/third_party/u8g2/csrc/u8x8_u16toa.c
                     - path: USER/Middle/LUMEN/third_party/u8g2/csrc/u8x8_u8toa.c
                   folders: []
+            - name: AUDIO_BUFFER
+              files:
+                - path: USER/Middle/AudioBuffer/audio_ring_buffer.c
+              folders: []
+            - name: FILE_BROWSER
+              files:
+                - path: USER/Middle/FileBrowser/file_browser.c
+              folders: []
+            - name: MUSIC_LIBRARY
+              files:
+                - path: USER/Middle/MusicLibrary/music_library.c
+              folders: []
+            - name: HELIX
+              files:
+                - path: USER/Middle/Helix/mp3dec.c
+                - path: USER/Middle/Helix/mp3tabs.c
+                - path: USER/Middle/Helix/real/bitstream.c
+                - path: USER/Middle/Helix/real/buffers.c
+                - path: USER/Middle/Helix/real/dct32.c
+                - path: USER/Middle/Helix/real/dequant.c
+                - path: USER/Middle/Helix/real/dqchan.c
+                - path: USER/Middle/Helix/real/huffman.c
+                - path: USER/Middle/Helix/real/hufftabs.c
+                - path: USER/Middle/Helix/real/imdct.c
+                - path: USER/Middle/Helix/real/polyphase.c
+                - path: USER/Middle/Helix/real/scalfact.c
+                - path: USER/Middle/Helix/real/stproc.c
+                - path: USER/Middle/Helix/real/subband.c
+                - path: USER/Middle/Helix/real/trigtabs.c
+              folders: []
             - name: GUI
               files: []
               folders:
@@ -251,6 +289,8 @@ virtualFolder:
                     - path: USER/GUI/apps/app_monitor.c
                     - path: USER/GUI/apps/app_music.c
                     - path: USER/GUI/apps/app_settings.c
+                    - path: USER/GUI/apps/app_files.c
+                    - path: USER/GUI/apps/gui_icons.c
                   folders: []
                 - name: GUI_PORT
                   files:
@@ -272,10 +312,10 @@ virtualFolder:
             - path: Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_core.c
             - path: Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ctlreq.c
             - path: Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ioreq.c
-            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc.c
-            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_bot.c
-            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_data.c
-            - path: Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_scsi.c
+            - path: USER/Middle/USB_MSC/Src/usbd_msc.c
+            - path: USER/Middle/USB_MSC/Src/usbd_msc_bot.c
+            - path: USER/Middle/USB_MSC/Src/usbd_msc_data.c
+            - path: USER/Middle/USB_MSC/Src/usbd_msc_scsi.c
           folders: []
     - name: Drivers
       files: []
@@ -347,15 +387,22 @@ targets:
         - USER/Middle/LUMEN/widget
         - USER/Middle/LUMEN/fonts
         - USER/Middle/LUMEN/third_party/u8g2/csrc
+        - USER/Middle/AudioBuffer
+        - USER/Middle/FileBrowser
+        - USER/Middle/MusicLibrary
+        - USER/Middle/Helix
+        - USER/Middle/Helix/pub
+        - USER/Middle/Helix/real
         - USER/GUI/apps
         - USER/GUI/port
+        - USER/Middle/FatFs
         - FATFS/App
         - FATFS/Target
         - Middlewares/Third_Party/FatFs/src
         - USB_DEVICE/App
         - USB_DEVICE/Target
+        - USER/Middle/USB_MSC/Inc
         - Middlewares/ST/STM32_USB_Device_Library/Core/Inc
-        - Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Inc
       libList: []
     excludeList: []
     settings:
@@ -393,7 +440,7 @@ targets:
             ro-base: ""
             rw-base: ""
             xo-base: ""
-        scatterFilePath: ""
+        scatterFilePath: STM32MUSIC.sct
         storageLayout:
           RAM:
             - id: 1
@@ -467,7 +514,7 @@ targets:
                 size: "0x0"
                 startAddr: "0x0"
               tag: IROM
-        useCustomScatterFile: false
+        useCustomScatterFile: true
     uploadConfigMap:
       JLink:
         baseAddr: ""

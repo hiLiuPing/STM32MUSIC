@@ -1,157 +1,119 @@
-
-#ifndef __ES9018K2M_APP_H
-#define __ES9018K2M_APP_H
+#ifndef __ES9018K2M_REG_H
+#define __ES9018K2M_REG_H
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #include <stdint.h>
-#include <stdbool.h>
 
-#include "i2c_bus.h"
-#include "es9018k2m_reg.h"
+/* ==================== 寄存器地址 ==================== */
+#define ES9018K2M_REG_SYSTEM            0x00U
+#define ES9018K2M_REG_INPUT_CFG         0x01U
+#define ES9018K2M_REG_GENERAL           0x07U
+#define ES9018K2M_REG_VOLUME1           0x0FU
+#define ES9018K2M_REG_VOLUME2           0x10U
+/* Register #40(0x40)=CHIP STATUS，Register #42(0x42)=DPLL RATIO（Not 0x5A/0x70） */
+#define ES9018K2M_REG_CHIP_STATUS       0x40U
+#define ES9018K2M_REG_DPLL_RATIO        0x42U
 
-/* ==================== DAC 地址 ==================== */
-/* 注意：这里填写 7-bit I2C 地址，不要左移 1 位 */
-#define ES9018K2M_ADDR0              0x48U
-#define ES9018K2M_ADDR1              0x49U
+/* ==================== 位定义 ==================== */
+#define ES9018K2M_SYSTEM_SOFT_RESET     0x01U
+#define ES9018K2M_MUTE_ENABLE           0x03U
+#define ES9018K2M_MUTE_DISABLE          0x00U
 
-/* ==================== DAC 寄存器 ==================== */
-#define ES9018K2M_APP_REG_GENERAL    0x07U
-#define ES9018K2M_APP_REG_SOFT_START 0x0EU
-#define ES9018K2M_APP_REG_VOLUME1    0x0FU
-#define ES9018K2M_APP_REG_VOLUME2    0x10U
-#define ES9018K2M_APP_REG_SOFT_VOL   0x06U
+/* I2S 字长与格式（写入 INPUT_CFG 高半字节，掩码 0xF0）
+ * Register #1 位定义（datasheet）:
+ *   [7:6] i2s_length: 2'd0=16bit, 2'd1=24bit, 2'd2/2'd3=32bit
+ *   [5:4] i2s_mode  : 2'd0=I2S, 2'd1=LJ（2'd2=I2S, 2'd3=LJ）
+ *   [3:0] auto_input_select / input_select 保持不变（默认 0x0C，I2S 输入）
+ * 注意：32bit 对应 0x80，不是 0x60（0x60 实际是 24bit + mode=2'b10）。 */
+#define ES9018K2M_I2S_16BIT             0x00U
+#define ES9018K2M_I2S_24BIT             0x40U
+#define ES9018K2M_I2S_32BIT             0x80U
+#define ES9018K2M_MODE_I2S              0x00U
+#define ES9018K2M_MODE_LJ               0x10U
 
-/* ==================== 配置参数 ==================== */
-#define ES9018K2M_VOLUME_MIN         0U
-#define ES9018K2M_VOLUME_MAX         100U
-
-#define ES9018K2M_SOFT_START_MIN    0U
-#define ES9018K2M_SOFT_START_MAX    20U
-
-#define ES9018K2M_DEFAULT_STEP_MS   10U
-
-/* ==================== 状态定义 ==================== */
+/* ==================== 声道 ==================== */
 typedef enum
 {
-    ES9018K2M_APP_STATE_OFF = 0,
-    ES9018K2M_APP_STATE_STARTING,
-    ES9018K2M_APP_STATE_READY,
-    ES9018K2M_APP_STATE_STOPPING,
-    ES9018K2M_APP_STATE_ERROR
+    ES9018K2M_CHANNEL_LEFT = 0,
+    ES9018K2M_CHANNEL_RIGHT
+} es9018k2m_channel_t;
 
-} es9018k2m_app_state_t;
-
-/* ==================== I2S 格式 ==================== */
-typedef enum
-{
-    ES9018K2M_APP_I2S = 0,
-    ES9018K2M_APP_LJ  = 1
-
-} es9018k2m_app_i2s_format_t;
-
-/* ==================== RESETB 控制回调 ==================== */
-/*
- * level:
- * 0 = RESETB 拉低
- * 1 = RESETB 拉高
- */
-typedef void (*es9018k2m_reset_callback_t)(uint8_t level);
-
-/* ==================== APP 配置 ==================== */
+/* ==================== 驱动上下文 ==================== */
 typedef struct
 {
-    uint8_t dev_addr;           /* 7-bit I2C 地址 */
+    void *handle;
+    uint8_t dev_addr;
 
-    uint8_t i2s_bit_depth;      /* 16 / 24 / 32 */
-    uint8_t i2s_format;         /* I2S / LJ */
+    int32_t (*write_reg)(
+        void *handle,
+        uint8_t reg,
+        const uint8_t *data,
+        uint16_t len
+    );
 
-    uint8_t startup_volume;     /* 上电目标音量 0~100 */
+    int32_t (*read_reg)(
+        void *handle,
+        uint8_t reg,
+        uint8_t *data,
+        uint16_t len
+    );
+} es9018k2m_ctx_t;
 
-    uint8_t soft_start_time;    /* 0~20 */
-
-    uint32_t mclk_hz;           /* DAC MCLK 频率 */
-
-    uint16_t volume_step_ms;    /* 音量渐变间隔 */
-
-    es9018k2m_reset_callback_t reset_pin;
-
-} es9018k2m_app_config_t;
-
-/* ==================== APP 控制对象 ==================== */
-typedef struct
-{
-    I2C_Bus_t *bus;
-
-    es9018k2m_ctx_t reg;
-
-    es9018k2m_app_config_t config;
-
-    es9018k2m_app_state_t state;
-
-    uint8_t current_volume;
-    uint8_t target_volume;
-
-    uint8_t muted;
-
-    uint32_t last_volume_tick;
-
-} es9018k2m_app_t;
-
-/* ==================== 对外接口 ==================== */
-
-/* 初始化 APP 对象 */
-int32_t es9018k2m_app_init(
-    es9018k2m_app_t *app,
-    I2C_Bus_t *bus,
-    const es9018k2m_app_config_t *config
+/* ==================== 寄存器层接口 ==================== */
+int32_t es9018k2m_read_reg(
+    es9018k2m_ctx_t *ctx,
+    uint8_t reg,
+    uint8_t *value
 );
 
-/* DAC 上电启动 */
-int32_t es9018k2m_app_start(es9018k2m_app_t *app);
-
-/* DAC 关闭 */
-int32_t es9018k2m_app_stop(es9018k2m_app_t *app);
-
-/* 设置目标音量 0~100 */
-int32_t es9018k2m_app_set_volume(
-    es9018k2m_app_t *app,
-    uint8_t volume
+int32_t es9018k2m_write_reg(
+    es9018k2m_ctx_t *ctx,
+    uint8_t reg,
+    uint8_t value
 );
 
-/* 设置静音 */
-int32_t es9018k2m_app_set_mute(
-    es9018k2m_app_t *app,
+int32_t es9018k2m_update_bits(
+    es9018k2m_ctx_t *ctx,
+    uint8_t reg,
+    uint8_t mask,
+    uint8_t value
+);
+
+int32_t es9018k2m_init(es9018k2m_ctx_t *ctx);
+int32_t es9018k2m_reset(es9018k2m_ctx_t *ctx);
+int32_t es9018k2m_set_i2s_format(
+    es9018k2m_ctx_t *ctx,
+    uint8_t bit_depth,
+    uint8_t format
+);
+int32_t es9018k2m_set_mute(
+    es9018k2m_ctx_t *ctx,
     uint8_t enable
 );
-
-/* 周期性调用，执行音量渐变 */
-void es9018k2m_app_process(es9018k2m_app_t *app);
-
-/* 获取 DAC 状态 */
-es9018k2m_app_state_t es9018k2m_app_get_state(
-    const es9018k2m_app_t *app
+int32_t es9018k2m_set_volume(
+    es9018k2m_ctx_t *ctx,
+    es9018k2m_channel_t channel,
+    uint8_t volume
 );
-
-/* 获取当前音量 */
-uint8_t es9018k2m_app_get_volume(
-    const es9018k2m_app_t *app
+int32_t es9018k2m_set_volume_stereo(
+    es9018k2m_ctx_t *ctx,
+    uint8_t left,
+    uint8_t right
 );
-
-/* 获取目标音量 */
-uint8_t es9018k2m_app_get_target_volume(
-    const es9018k2m_app_t *app
+int32_t es9018k2m_get_status(
+    es9018k2m_ctx_t *ctx,
+    uint8_t *status
 );
-
-/* 判断 DAC 是否处于就绪状态 */
-uint8_t es9018k2m_app_is_ready(
-    const es9018k2m_app_t *app
+int32_t es9018k2m_get_dpll_ratio(
+    es9018k2m_ctx_t *ctx,
+    uint32_t *ratio
 );
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif
+#endif /* __ES9018K2M_REG_H */

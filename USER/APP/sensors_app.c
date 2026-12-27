@@ -3,7 +3,6 @@
 #include "i2c.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "log.h"
 /*
  * 传感器应用层。
  * 当前只封装运动模块的初始化和双缓冲刷新，方便上层直接读稳定数据。
@@ -12,33 +11,42 @@
 static int32_t generic_i2c_write(void *handle, uint8_t reg, const uint8_t *data, uint16_t len)
 {
     generic_i2c_t *dev = (generic_i2c_t *)handle;
-    return I2C_Mem_Write(dev->bus, dev->dev_addr, reg, (uint8_t *)data, len);
+    HAL_StatusTypeDef status = I2C_Mem_Write(dev->bus, dev->dev_addr, reg,
+                                             (uint8_t *)data, len);
+
+    return status;
 }
 
 static int32_t generic_i2c_read(void *handle, uint8_t reg, uint8_t *data, uint16_t len)
 {
     generic_i2c_t *dev = (generic_i2c_t *)handle;
-    return I2C_Mem_Read(dev->bus, dev->dev_addr, reg, data, len);
+    HAL_StatusTypeDef status = I2C_Mem_Read(dev->bus, dev->dev_addr, reg, data, len);
+
+    return status;
 }
 /* =========================================================
  * SHT40 专用（COMMAND MODE）
  * ========================================================= */
 static int32_t sht40_write_cmd(generic_i2c_t *dev, uint8_t cmd)
 {
-    return I2C_Write(dev->bus,
-                     dev->dev_addr,
-                     &cmd,
-                     1);
+    HAL_StatusTypeDef status = I2C_Write(dev->bus,
+                                         dev->dev_addr,
+                                         &cmd,
+                                         1);
+
+    return status;
 }
 
 static int32_t sht40_read_data(generic_i2c_t *dev,
                                 uint8_t *buf,
                                 uint16_t len)
 {
-    return I2C_Read(dev->bus,
-                    dev->dev_addr,
-                    buf,
-                    len);
+    HAL_StatusTypeDef status = I2C_Read(dev->bus,
+                                        dev->dev_addr,
+                                        buf,
+                                        len);
+
+    return status;
 }
 /* STM32F407 当前仅启用 I2C1（PB6/PB7），传感器共用 i2c_bus_1。 */
 I2C_Bus_t i2c_bus_1 = {.hi2c = &hi2c1};

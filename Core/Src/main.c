@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "dma.h"
 #include "fatfs.h"
 #include "i2c.h"
 #include "i2s.h"
@@ -101,6 +102,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_I2C1_Init();
   MX_I2S2_Init();
   MX_SPI1_Init();
@@ -111,7 +113,7 @@ int main(void)
   MX_RTC_Init();
   MX_SDIO_SD_Init();
   MX_FATFS_Init();
-  MX_USB_DEVICE_Init();   /* 由 usb_device.c 的 USER CODE 在 U 盘开关关闭时保持断开 */
+  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
   User_Tasks_Init();
   vTaskStartScheduler();
@@ -185,7 +187,7 @@ void PeriphCommonClock_Config(void)
   /** Initializes the peripherals clock
   */
   PeriphClkInitStruct.PeriphClockSelection = RCC_PERIPHCLK_I2S;
-  PeriphClkInitStruct.PLLI2S.PLLI2SN = 50;
+  PeriphClkInitStruct.PLLI2S.PLLI2SN = 172;
   PeriphClkInitStruct.PLLI2S.PLLI2SR = 2;
   if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInitStruct) != HAL_OK)
   {

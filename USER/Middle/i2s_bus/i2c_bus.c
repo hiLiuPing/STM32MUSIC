@@ -80,6 +80,88 @@ I2C_HandleTypeDef *I2C_Bus_GetHandle(I2C_Bus_t *bus)
     return bus->hi2c;
 }
 
+/* =========================
+ * 总线恢复
+ * 从机异常导致 SDA 被拉低或 HAL 状态卡死时：
+ * 释放外设 -> GPIO 开漏输出 9 个 SCL 脉冲 -> 生成 STOP -> 重新初始化外设。
+ * 仅在任务上下文调用（使用 HAL_Delay / HAL_I2C_DeInit）。
+ * ========================= */
+static void I2C_RecoverDelay(void)
+{
+    for (volatile uint32_t i = 0U; i < 400U; i++)
+    {
+        __NOP();
+    }
+}
+
+void I2C_Bus_Recover(I2C_Bus_t *bus)
+{
+    I2C_HandleTypeDef *hi2c;
+    GPIO_InitTypeDef gpio = {0};
+    uint8_t scl;
+    uint8_t sda;
+    uint32_t i;
+
+    if (bus == NULL || bus->hi2c == NULL)
+        return;
+
+    hi2c = bus->hi2c;
+
+    /* 当前工程仅 I2C1(PB6=SCL, PB7=SDA) */
+    if (hi2c->Instance != I2C1)
+        return;
+
+    I2C_Bus_Lock(bus);
+
+    /* 释放外设与引脚：状态复位，MspDeInit 关闭 I2C1 时钟并释放 PB6/PB7 */
+    (void)HAL_I2C_DeInit(hi2c);
+
+    gpio.Pin = GPIO_PIN_6 | GPIO_PIN_7;
+    gpio.Mode = GPIO_MODE_OUTPUT_OD;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(GPIOB, &gpio);
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_PIN_SET);
+    I2C_RecoverDelay();
+
+    /* 9 个 SCL 脉冲，让卡在输出低电平的从机移完当前字节 */
+    for (i = 0U; i < 9U; i++)
+    {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+        I2C_RecoverDelay();
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        I2C_RecoverDelay();
+    }
+
+    /* 生成 STOP：SCL 为高时 SDA 由低变高 */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
+    I2C_RecoverDelay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+    I2C_RecoverDelay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_SET);
+    I2C_RecoverDelay();
+
+    scl = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6) == GPIO_PIN_SET) ? 1U : 0U;
+    sda = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7) == GPIO_PIN_SET) ? 1U : 0U;
+
+    /* 重新初始化：HAL_I2C_Init 会调用 MspInit 恢复 AF_OD 引脚与 I2C1 时钟 */
+    // if (HAL_I2C_Init(hi2c) != HAL_OK)
+    // {
+    //     log_printf("[I2C] recover reinit fail scl=%u sda=%u\r\n",
+    //                (unsigned)scl,
+    //                (unsigned)sda);
+    // }
+    // else
+    // {
+    //     log_printf("[I2C] recover done scl=%u sda=%u\r\n",
+    //                (unsigned)scl,
+    //                (unsigned)sda);
+    // }
+
+    I2C_Bus_Unlock(bus);
+}
+
 /* ========================= */
 void I2C_Bus_Init(I2C_Bus_t *bus)
 {

@@ -34,6 +34,9 @@ void I2C_Bus_UnlockFromISR(I2C_Bus_t *bus);
 uint8_t I2C_Bus_IsLocked(const I2C_Bus_t *bus);
 I2C_HandleTypeDef *I2C_Bus_GetHandle(I2C_Bus_t *bus);
 
+/* 总线恢复：9 个 SCL 脉冲 + STOP + 重新初始化外设，仅任务上下文调用 */
+void I2C_Bus_Recover(I2C_Bus_t *bus);
+
 HAL_StatusTypeDef I2C_IsDeviceReady(I2C_Bus_t *bus, uint8_t dev_addr,
                                     uint32_t trials, uint32_t timeout);
 

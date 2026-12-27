@@ -2,6 +2,7 @@
 #include "tim.h"
 #include "usart.h"
 #include "main.h"
+#include "i2c.h"
 #include "user_TasksInit.h"
 
 #include "key.h"
@@ -12,6 +13,18 @@
 #include "sensors_app.h"
 #include "sd_nand_app.h"
 #include "usb_msc_app.h"
+#include "dac_app.h"
+#include "es9018k2m_app.h"
+
+static void Hardware_LogDacPowerPins(void)
+{
+    log_printf("[DAC_PWR] CHOOSE=%u SYS_CTRL=%u DAC_EN=%u RESET=%u HPEN=%u\r\n",
+               (unsigned)HAL_GPIO_ReadPin(DAC_CHOOSE_GPIO_Port, DAC_CHOOSE_Pin),
+               (unsigned)HAL_GPIO_ReadPin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin),
+               (unsigned)HAL_GPIO_ReadPin(DAC_EN_GPIO_Port, DAC_EN_Pin),
+               (unsigned)HAL_GPIO_ReadPin(DAC_RST_GPIO_Port, DAC_RST_Pin),
+               (unsigned)HAL_GPIO_ReadPin(HPEN_GPIO_Port, HPEN_Pin));
+}
 
 
 /**
@@ -41,8 +54,7 @@ void HardwareInitTask(void *argument)
 
     /* I2C 总线：当前 F407 仅配置 I2C1（PB6/PB7），传感器与 EEPROM 共用。 */
     I2C_Bus_Init(&i2c_bus_1);
-    log_printf("[INIT] i2c1 bus ok\r\n");
-
+    log_printf("[INIT] i2c1 bus object ok (I2C1/PB6/PB7, 100kHz)\r\n");
     /* 数据中枢与传感器：初始化 EEPROM 配置存储、LIS3DH/SHT40/MAX17048。 */
     DataApp_Init();
     Time_Init();
@@ -64,14 +76,29 @@ void HardwareInitTask(void *argument)
     }
 
 
-HAL_GPIO_WritePin(GPIOE, DAC_CHOOSE_Pin, GPIO_PIN_SET);
+HAL_GPIO_WritePin(GPIOE, DAC_CHOOSE_Pin, GPIO_PIN_RESET);
 HAL_Delay(10);
-HAL_GPIO_WritePin(GPIOE, SYS_CTRL_Pin, GPIO_PIN_SET);
+HAL_GPIO_WritePin(GPIOE, SYS_CTRL_Pin, GPIO_PIN_RESET);
 HAL_GPIO_WritePin(GPIOE, DAC_EN_Pin, GPIO_PIN_RESET);
 HAL_Delay(10);
-HAL_GPIO_WritePin(GPIOD, DAC_RST_Pin, GPIO_PIN_SET);
-HAL_Delay(10);
-HAL_GPIO_WritePin(GPIOD, HPEN_Pin, GPIO_PIN_SET);
+    /* RESETB 低电平有效：先拉低产生一次可靠硬复位，再释放 */
+    HAL_GPIO_WritePin(GPIOD, DAC_RST_Pin, GPIO_PIN_RESET);
+    HAL_Delay(10);
+    HAL_GPIO_WritePin(GPIOD, DAC_RST_Pin, GPIO_PIN_SET);
+    HAL_Delay(20);
+    HAL_GPIO_WritePin(GPIOD, HPEN_Pin, GPIO_PIN_SET);
+
+    // Hardware_LogDacPowerPins();
+
+    /* DAC（ES9018K2M）初始化：I2C1 控制音量/格式，I2S 数据由 AudioTask 输出 */
+    if (DAC_App_Init() != 0)
+    {
+        log_printf("[INIT] dac app init failed\r\n");
+    }
+    else
+    {
+        log_printf("[INIT] dac app ok\r\n");
+    }
 
     User_Tasks_SetHardwareReady();
     vTaskDelete(NULL);

@@ -3,6 +3,7 @@
 #include "apps.h"
 #include "lm_fonts.h"
 #include "lm_widgets.h"
+#include "music_manager.h"
 
 const int32_t app_defaults[S_COUNT] = {
     [LM_S_BRIGHTNESS] = 80,
@@ -12,6 +13,8 @@ const int32_t app_defaults[S_COUNT] = {
     [LM_S_VIBRATE]    = 1,
     [S_SOUND]         = 1,
     [S_USB]           = 0,
+    [S_PLAY_MODE]     = 0,
+    [S_VOLUME]        = 60,
 };
 
 /* time on the left, radios + battery on the right; 10 px tall */
@@ -36,4 +39,27 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
         lm_line(g, x + 9, y + 3, x + 13, y + 10);
         lm_line(g, x + 9, y + 10, x + 13, y + 3);
     }
+}
+
+/* 设置项 -> MusicManager 同步：设置菜单/弹窗修改后立即生效 */
+static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
+{
+    (void)ctx;
+    (void)old_v;
+    if (id == S_PLAY_MODE)
+    {
+        MusicMgr_SetMode((uint8_t)new_v);
+    }
+    else if (id == S_VOLUME)
+    {
+        MusicMgr_SetVolume((uint8_t)new_v);
+    }
+}
+
+void app_init_hooks(lm_ui_t *ui)
+{
+    MusicMgr_Init();
+    lm_subscribe(&ui->settings, app_setting_changed, NULL);
+    MusicMgr_SetMode((uint8_t)lm_setting(ui, S_PLAY_MODE));
+    MusicMgr_SetVolume((uint8_t)lm_setting(ui, S_VOLUME));
 }

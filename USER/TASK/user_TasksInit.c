@@ -13,6 +13,11 @@
 #include "user_LEDTask.h"
 #include "user_AppDataTask.h"
 #include "user_UITask.h"
+#include "user_StorageTask.h"
+#include "user_AudioTask.h"
+#include "storage_service.h"
+#include "audio_service.h"
+#include "music_event.h"
 
 /*
  * FreeRTOS 任务总装配入口（STM32F407VET6 / Cortex-M4F）。
@@ -29,10 +34,16 @@ TaskHandle_t KeyManllegeTaskHandle = NULL;
 TaskHandle_t LEDTaskHandle = NULL;
 TaskHandle_t AppDataTaskHandle = NULL;
 TaskHandle_t UITaskHandle = NULL;
+TaskHandle_t StorageTaskHandle = NULL;
+TaskHandle_t AudioTaskHandle = NULL;
 
 /* 消息队列 ----------------------------------------------------------------*/
 QueueHandle_t Key_Power_queue = NULL;
 QueueHandle_t LED_cmd_queue = NULL;
+QueueHandle_t storage_cmd_queue = NULL;
+QueueHandle_t storage_resp_queue = NULL;
+QueueHandle_t audio_cmd_queue = NULL;
+QueueHandle_t music_evt_queue = NULL;
 
 /* 硬件初始化完成标志 ------------------------------------------------------*/
 volatile uint8_t g_system_hw_ready = 0U;
@@ -80,8 +91,16 @@ void User_Tasks_Init(void)
     /* 1. 创建消息队列 */
     Key_Power_queue = xQueueCreate(5, sizeof(key_event_t));
     LED_cmd_queue = xQueueCreate(5, sizeof(LED_EVT_t));
+    storage_cmd_queue = xQueueCreate(3, sizeof(storage_cmd_t));
+    storage_resp_queue = xQueueCreate(1, sizeof(storage_resp_t));
+    audio_cmd_queue = xQueueCreate(4, sizeof(audio_cmd_t));
+    music_evt_queue = xQueueCreate(6, sizeof(music_event_t));
     User_Tasks_RequireHandle(Key_Power_queue);
     User_Tasks_RequireHandle(LED_cmd_queue);
+    User_Tasks_RequireHandle(storage_cmd_queue);
+    User_Tasks_RequireHandle(storage_resp_queue);
+    User_Tasks_RequireHandle(audio_cmd_queue);
+    User_Tasks_RequireHandle(music_evt_queue);
 
     /* 2. 创建任务（优先级、栈深参考 music_blu_ai） */
     User_Tasks_RequireStatus(xTaskCreate(HardwareInitTask,
@@ -125,4 +144,20 @@ void User_Tasks_Init(void)
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &UITaskHandle));
+
+    /* 存储任务：优先级 4，独占 FatFs（文件浏览/删除、MP3 读流、索引重建） */
+    User_Tasks_RequireStatus(xTaskCreate(StorageTask,
+                                         "StorageTask",
+                                         1280,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 4,
+                                         &StorageTaskHandle));
+
+    /* 音频任务：优先级 5，Helix 解码 + I2S DMA 输出 */
+    User_Tasks_RequireStatus(xTaskCreate(AudioTask,
+                                         "AudioTask",
+                                         1152,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 5,
+                                         &AudioTaskHandle));
 }

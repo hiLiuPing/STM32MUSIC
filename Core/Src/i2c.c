@@ -82,6 +82,10 @@ void HAL_I2C_MspInit(I2C_HandleTypeDef* i2cHandle)
     __HAL_RCC_I2C1_CLK_ENABLE();
   /* USER CODE BEGIN I2C1_MspInit 1 */
 
+    /* I2C 需要 SCL/SDA 上拉；外部上拉优先，内部上拉作为无外部电阻时的兜底。 */
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
   /* USER CODE END I2C1_MspInit 1 */
   }
 }

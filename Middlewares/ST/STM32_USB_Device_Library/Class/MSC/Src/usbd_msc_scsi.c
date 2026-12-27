@@ -85,10 +85,6 @@ static int8_t SCSI_ReadCapacity16(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t
 static int8_t SCSI_RequestSense(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
 static int8_t SCSI_StartStopUnit(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
 static int8_t SCSI_AllowPreventRemovable(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
-static int8_t SCSI_ProcessModeSelect(USBD_HandleTypeDef *pdev, uint8_t lun,
-                                     uint32_t param_list_length);
-static int8_t SCSI_ModeSelect6(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
-static int8_t SCSI_ModeSelect10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
 static int8_t SCSI_ModeSense6(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
 static int8_t SCSI_ModeSense10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
 static int8_t SCSI_Write10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params);
@@ -103,7 +99,6 @@ static int8_t SCSI_CheckAddressRange(USBD_HandleTypeDef *pdev, uint8_t lun,
 
 static int8_t SCSI_ProcessRead(USBD_HandleTypeDef *pdev, uint8_t lun);
 static int8_t SCSI_ProcessWrite(USBD_HandleTypeDef *pdev, uint8_t lun);
-static uint32_t SCSI_ChunkBlocks(const USBD_MSC_BOT_LUN_TypeDef *blk);
 
 static int8_t SCSI_UpdateBotData(USBD_MSC_BOT_HandleTypeDef *hmsc,
                                  uint8_t *pBuff, uint16_t length);
@@ -137,8 +132,6 @@ int8_t SCSI_ProcessCmd(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *cmd)
 
   switch (cmd[0])
   {
-    /* Writes are acknowledged only after the card leaves programming state. */
-    case SCSI_SYNCHRONIZE_CACHE10:
     case SCSI_TEST_UNIT_READY:
       ret = SCSI_TestUnitReady(pdev, lun, cmd);
       break;
@@ -157,14 +150,6 @@ int8_t SCSI_ProcessCmd(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *cmd)
 
     case SCSI_ALLOW_MEDIUM_REMOVAL:
       ret = SCSI_AllowPreventRemovable(pdev, lun, cmd);
-      break;
-
-    case SCSI_MODE_SELECT6:
-      ret = SCSI_ModeSelect6(pdev, lun, cmd);
-      break;
-
-    case SCSI_MODE_SELECT10:
-      ret = SCSI_ModeSelect10(pdev, lun, cmd);
       break;
 
     case SCSI_MODE_SENSE6:
@@ -217,7 +202,6 @@ int8_t SCSI_ProcessCmd(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *cmd)
 
     default:
       SCSI_SenseCode(pdev, lun, ILLEGAL_REQUEST, INVALID_CDB);
-      hmsc->bot_state = USBD_BOT_NO_DATA;
       ret = -1;
       break;
   }
@@ -344,14 +328,12 @@ static int8_t SCSI_ReadCapacity10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t
   UNUSED(params);
   int8_t ret;
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc == NULL)
   {
     return -1;
   }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
 
   ret = ((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->GetCapacity(lun, &p_scsi_blk->nbr,
                                                                              &p_scsi_blk->size);
@@ -387,18 +369,16 @@ static int8_t SCSI_ReadCapacity10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t
   */
 static int8_t SCSI_ReadCapacity16(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
+  UNUSED(params);
   uint32_t idx;
-  uint32_t alloc_len;
   int8_t ret;
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc == NULL)
   {
     return -1;
   }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
 
   ret = ((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->GetCapacity(lun, &p_scsi_blk->nbr,
                                                                              &p_scsi_blk->size);
@@ -409,8 +389,12 @@ static int8_t SCSI_ReadCapacity16(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t
     return -1;
   }
 
-  /* READ CAPACITY(16) response is 32 bytes per SBC-3 */
-  for (idx = 0U; idx < 32U; idx++)
+  hmsc->bot_data_length = ((uint32_t)params[10] << 24) |
+                          ((uint32_t)params[11] << 16) |
+                          ((uint32_t)params[12] <<  8) |
+                          (uint32_t)params[13];
+
+  for (idx = 0U; idx < hmsc->bot_data_length; idx++)
   {
     hmsc->bot_data[idx] = 0U;
   }
@@ -425,13 +409,10 @@ static int8_t SCSI_ReadCapacity16(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t
   hmsc->bot_data[10] = (uint8_t)(p_scsi_blk->size >>  8);
   hmsc->bot_data[11] = (uint8_t)(p_scsi_blk->size);
 
-  /* Clamp transfer length to actual response size (32 bytes) */
-  alloc_len = ((uint32_t)params[10] << 24) |
-              ((uint32_t)params[11] << 16) |
-              ((uint32_t)params[12] <<  8) |
-              (uint32_t)params[13];
-
-  hmsc->bot_data_length = MIN(alloc_len, 32U);
+  hmsc->bot_data_length = ((uint32_t)params[10] << 24) |
+                          ((uint32_t)params[11] << 16) |
+                          ((uint32_t)params[12] <<  8) |
+                          (uint32_t)params[13];
 
   return 0;
 }
@@ -446,8 +427,8 @@ static int8_t SCSI_ReadCapacity16(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t
   */
 static int8_t SCSI_ReadFormatCapacity(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
+  UNUSED(params);
   uint16_t blk_size;
-  uint16_t alloc_len;
   uint32_t blk_nbr;
   uint16_t i;
   int8_t ret;
@@ -482,113 +463,9 @@ static int8_t SCSI_ReadFormatCapacity(USBD_HandleTypeDef *pdev, uint8_t lun, uin
   hmsc->bot_data[10] = (uint8_t)(blk_size >>  8);
   hmsc->bot_data[11] = (uint8_t)(blk_size);
 
-  alloc_len = ((uint16_t)params[7] << 8) | (uint16_t)params[8];
-  hmsc->bot_data_length = MIN(alloc_len, READ_FORMAT_CAPACITY_DATA_LEN);
+  hmsc->bot_data_length = 12U;
 
   return 0;
-}
-
-
-/**
-  * @brief  SCSI_ProcessModeSelect
-  *         Drain MODE SELECT parameter data without applying mode pages
-  * @param  lun: Logical unit number
-  * @param  param_list_length: Mode parameter list length from the CDB
-  * @retval status
-  */
-static int8_t SCSI_ProcessModeSelect(USBD_HandleTypeDef *pdev, uint8_t lun,
-                                     uint32_t param_list_length)
-{
-  USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
-  uint32_t packet_length;
-  uint32_t rx_length;
-
-  UNUSED(param_list_length);
-
-  if (hmsc == NULL)
-  {
-    return -1;
-  }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
-
-#ifdef USE_USBD_COMPOSITE
-  /* Get the Endpoints addresses allocated for this class instance */
-  MSCOutEpAdd = USBD_CoreGetEPAdd(pdev, USBD_EP_OUT, USBD_EP_TYPE_BULK, (uint8_t)pdev->classId);
-#endif /* USE_USBD_COMPOSITE */
-
-  if (hmsc->bot_state == USBD_BOT_IDLE)
-  {
-    if ((hmsc->cbw.bmFlags & 0x80U) == 0x80U)
-    {
-      hmsc->bot_state = USBD_BOT_NO_DATA;
-      hmsc->bot_data_length = 0U;
-      return 0;
-    }
-
-    if (hmsc->cbw.dDataLength == 0U)
-    {
-      hmsc->bot_data_length = 0U;
-      return 0;
-    }
-
-    p_scsi_blk->len = hmsc->cbw.dDataLength;
-    hmsc->bot_state = USBD_BOT_DATA_OUT;
-
-    packet_length = MIN(p_scsi_blk->len, MSC_MEDIA_PACKET);
-    (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, hmsc->bot_data, packet_length);
-
-    return 0;
-  }
-
-  rx_length = USBD_LL_GetRxDataSize(pdev, MSCOutEpAdd);
-
-  if (rx_length >= p_scsi_blk->len)
-  {
-    hmsc->csw.dDataResidue -= p_scsi_blk->len;
-    p_scsi_blk->len = 0U;
-    MSC_BOT_SendCSW(pdev, USBD_CSW_CMD_PASSED);
-  }
-  else
-  {
-    p_scsi_blk->len -= rx_length;
-    hmsc->csw.dDataResidue -= rx_length;
-    packet_length = MIN(p_scsi_blk->len, MSC_MEDIA_PACKET);
-    (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, hmsc->bot_data, packet_length);
-  }
-
-  return 0;
-}
-
-
-/**
-  * @brief  SCSI_ModeSelect6
-  *         Process Mode Select6 command
-  * @param  lun: Logical unit number
-  * @param  params: Command parameters
-  * @retval status
-  */
-static int8_t SCSI_ModeSelect6(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
-{
-  return SCSI_ProcessModeSelect(pdev, lun, params[4]);
-}
-
-
-/**
-  * @brief  SCSI_ModeSelect10
-  *         Process Mode Select10 command
-  * @param  lun: Logical unit number
-  * @param  params: Command parameters
-  * @retval status
-  */
-static int8_t SCSI_ModeSelect10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
-{
-  uint32_t param_list_length;
-
-  param_list_length = ((uint32_t)params[7] << 8) | (uint32_t)params[8];
-
-  return SCSI_ProcessModeSelect(pdev, lun, param_list_length);
 }
 
 
@@ -601,6 +478,7 @@ static int8_t SCSI_ModeSelect10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *
   */
 static int8_t SCSI_ModeSense6(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
+  UNUSED(lun);
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
   uint16_t len = MODE_SENSE6_LEN;
 
@@ -616,7 +494,7 @@ static int8_t SCSI_ModeSense6(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *pa
   }
   else
   {
-    MSC_Mode_Sense6_data[2] &= ~(0x1U << 7); /* Clear the WP (write protection) bit */
+    MSC_Mode_Sense10_data[2] &= ~(0x1U << 7); /* Clear the WP (write protection) bit */
   }
 
   if (params[4] <= len)
@@ -639,9 +517,9 @@ static int8_t SCSI_ModeSense6(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *pa
   */
 static int8_t SCSI_ModeSense10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
+  UNUSED(lun);
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
   uint16_t len = MODE_SENSE10_LEN;
-  uint16_t alloc_len;
 
   if (hmsc == NULL)
   {
@@ -658,12 +536,9 @@ static int8_t SCSI_ModeSense10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *p
     MSC_Mode_Sense10_data[3] &= ~(0x1U << 7); /* Clear the WP (write protection) bit */
   }
 
-  /* Allocation length is a 16-bit field: CDB bytes 7-8 */
-  alloc_len = ((uint16_t)params[7] << 8) | (uint16_t)params[8];
-
-  if (alloc_len < len)
+  if (params[8] <= len)
   {
-    len = alloc_len;
+    len = params[8];
   }
 
   (void)SCSI_UpdateBotData(hmsc, MSC_Mode_Sense10_data, len);
@@ -756,28 +631,8 @@ void SCSI_SenseCode(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t sKey, uint8_t
   {
     hmsc->scsi_sense_tail = 0U;
   }
-
-  if (hmsc->scsi_sense_tail == hmsc->scsi_sense_head)
-  {
-    hmsc->scsi_sense_head++;
-
-    if (hmsc->scsi_sense_head == SENSE_LIST_DEEPTH)
-    {
-      hmsc->scsi_sense_head = 0U;
-    }
-  }
 }
 
-
-/**
-  * @brief  Optional weak hook for media ejection.
-  * @param  lun: logical unit number
-  * @retval None
-  */
-__weak void USBD_MSC_MediaEjectCallback(uint8_t lun)
-{
-  (void)lun;
-}
 
 /**
   * @brief  SCSI_StartStopUnit
@@ -788,6 +643,7 @@ __weak void USBD_MSC_MediaEjectCallback(uint8_t lun)
   */
 static int8_t SCSI_StartStopUnit(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
+  UNUSED(lun);
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
 
   if (hmsc == NULL)
@@ -808,10 +664,6 @@ static int8_t SCSI_StartStopUnit(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t 
   }
   else if ((params[4] & 0x3U) == 0x2U) /* START=0 and LOEJ Load Eject=1 */
   {
-    if (SCSI_TestUnitReady(pdev, lun, params) < 0)
-    {
-      return -1;
-    }
     hmsc->scsi_medium_state = SCSI_MEDIUM_EJECTED;
   }
   else if ((params[4] & 0x3U) == 0x3U) /* START=1 and LOEJ Load Eject=1 */
@@ -870,14 +722,12 @@ static int8_t SCSI_AllowPreventRemovable(USBD_HandleTypeDef *pdev, uint8_t lun, 
 static int8_t SCSI_Read10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc == NULL)
   {
     return -1;
   }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc->bot_state == USBD_BOT_IDLE) /* Idle */
   {
@@ -938,14 +788,12 @@ static int8_t SCSI_Read10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params
 static int8_t SCSI_Read12(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc == NULL)
   {
     return -1;
   }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc->bot_state == USBD_BOT_IDLE) /* Idle */
   {
@@ -1008,15 +856,13 @@ static int8_t SCSI_Read12(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params
 static int8_t SCSI_Write10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
   uint32_t len;
 
   if (hmsc == NULL)
   {
     return -1;
   }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
 
 #ifdef USE_USBD_COMPOSITE
   /* Get the Endpoints addresses allocated for this class instance */
@@ -1038,18 +884,10 @@ static int8_t SCSI_Write10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
       return -1;
     }
 
-    if (hmsc->scsi_medium_state == SCSI_MEDIUM_EJECTED)
-    {
-      SCSI_SenseCode(pdev, lun, NOT_READY, MEDIUM_NOT_PRESENT);
-      hmsc->bot_state = USBD_BOT_NO_DATA;
-      return -1;
-    }
-
     /* Check whether Media is ready */
     if (((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->IsReady(lun) != 0)
     {
       SCSI_SenseCode(pdev, lun, NOT_READY, MEDIUM_NOT_PRESENT);
-      hmsc->bot_state = USBD_BOT_NO_DATA;
       return -1;
     }
 
@@ -1057,7 +895,6 @@ static int8_t SCSI_Write10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
     if (((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->IsWriteProtected(lun) != 0)
     {
       SCSI_SenseCode(pdev, lun, NOT_READY, WRITE_PROTECTED);
-      hmsc->bot_state = USBD_BOT_NO_DATA;
       return -1;
     }
 
@@ -1084,9 +921,10 @@ static int8_t SCSI_Write10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
       return -1;
     }
 
+    len = MIN(len, MSC_MEDIA_PACKET);
+
     /* Prepare EP to receive first data packet */
     hmsc->bot_state = USBD_BOT_DATA_OUT;
-    len = SCSI_ChunkBlocks(p_scsi_blk) * p_scsi_blk->size;
     (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, hmsc->bot_data, len);
   }
   else /* Write Process ongoing */
@@ -1108,16 +946,13 @@ static int8_t SCSI_Write10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
 static int8_t SCSI_Write12(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
   uint32_t len;
 
   if (hmsc == NULL)
   {
     return -1;
   }
-
-  p_scsi_blk = &hmsc->scsi_blk[lun];
-
 #ifdef USE_USBD_COMPOSITE
   /* Get the Endpoints addresses allocated for this class instance */
   MSCOutEpAdd = USBD_CoreGetEPAdd(pdev, USBD_EP_OUT, USBD_EP_TYPE_BULK, (uint8_t)pdev->classId);
@@ -1135,13 +970,6 @@ static int8_t SCSI_Write12(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
     if ((hmsc->cbw.bmFlags & 0x80U) == 0x80U)
     {
       SCSI_SenseCode(pdev, hmsc->cbw.bLUN, ILLEGAL_REQUEST, INVALID_CDB);
-      return -1;
-    }
-
-    if (hmsc->scsi_medium_state == SCSI_MEDIUM_EJECTED)
-    {
-      SCSI_SenseCode(pdev, lun, NOT_READY, MEDIUM_NOT_PRESENT);
-      hmsc->bot_state = USBD_BOT_NO_DATA;
       return -1;
     }
 
@@ -1186,9 +1014,10 @@ static int8_t SCSI_Write12(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
       return -1;
     }
 
+    len = MIN(len, MSC_MEDIA_PACKET);
+
     /* Prepare EP to receive first data packet */
     hmsc->bot_state = USBD_BOT_DATA_OUT;
-    len = SCSI_ChunkBlocks(p_scsi_blk) * p_scsi_blk->size;
     (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, hmsc->bot_data, len);
   }
   else /* Write Process ongoing */
@@ -1210,51 +1039,20 @@ static int8_t SCSI_Write12(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *param
 static int8_t SCSI_Verify10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  uint32_t blk_offset;
-  uint32_t blk_nbr;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc == NULL)
   {
     return -1;
   }
 
-  if (hmsc->cbw.dDataLength != 0U)
-  {
-    SCSI_SenseCode(pdev, lun, ILLEGAL_REQUEST, INVALID_CDB);
-    hmsc->bot_state = USBD_BOT_NO_DATA;
-    return -1;
-  }
-
-  if (hmsc->scsi_medium_state == SCSI_MEDIUM_EJECTED)
-  {
-    SCSI_SenseCode(pdev, lun, NOT_READY, MEDIUM_NOT_PRESENT);
-    hmsc->bot_state = USBD_BOT_NO_DATA;
-    return -1;
-  }
-
-  if (((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->IsReady(lun) != 0)
-  {
-    SCSI_SenseCode(pdev, lun, NOT_READY, MEDIUM_NOT_PRESENT);
-    hmsc->bot_state = USBD_BOT_NO_DATA;
-    return -1;
-  }
-
   if ((params[1] & 0x02U) == 0x02U)
   {
     SCSI_SenseCode(pdev, lun, ILLEGAL_REQUEST, INVALID_FIELD_IN_COMMAND);
-    hmsc->bot_state = USBD_BOT_NO_DATA;
     return -1; /* Error, Verify Mode Not supported*/
   }
 
-  /* Decode LBA and verification length from current CDB */
-  blk_offset = ((uint32_t)params[2] << 24) |
-               ((uint32_t)params[3] << 16) |
-               ((uint32_t)params[4] <<  8) |
-               (uint32_t)params[5];
-
-  blk_nbr = ((uint32_t)params[7] <<  8) | (uint32_t)params[8];
-
-  if (SCSI_CheckAddressRange(pdev, lun, blk_offset, blk_nbr) < 0)
+  if (SCSI_CheckAddressRange(pdev, lun, p_scsi_blk->addr, p_scsi_blk->len) < 0)
   {
     return -1; /* error */
   }
@@ -1272,16 +1070,15 @@ static int8_t SCSI_Verify10(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *para
 static int8_t SCSI_ReportLuns(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *params)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc;
-  uint32_t report_idx;
   uint32_t lun_list_length;
   uint32_t total_length;
-  uint32_t alloc_len;
   uint8_t lun_idx;
 
   UNUSED(lun);
+  UNUSED(params);
 
-  /* Define the report LUNs buffer: 8-byte header + 8 bytes per LUN entry */
-  static uint8_t lun_report[8U + (8U * (MSC_BOT_MAX_LUN + 1U))];
+  /* Define the report LUNs buffer Each LUN entry is 8 bytes */
+  static uint8_t lun_report[8U * (MSC_BOT_MAX_LUN + 1U)];
 
   hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
 
@@ -1291,10 +1088,7 @@ static int8_t SCSI_ReportLuns(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *pa
   }
 
   /* Initialize the report LUNs buffer */
-  for (report_idx = 0U; report_idx < sizeof(lun_report); report_idx++)
-  {
-    lun_report[report_idx] = 0U;
-  }
+  (void)USBD_memset(lun_report, 0, sizeof(lun_report));
 
   /* Set the LUN list length in the first 4 bytes */
   lun_list_length = 8U * (hmsc->max_lun + 1U);
@@ -1312,17 +1106,6 @@ static int8_t SCSI_ReportLuns(USBD_HandleTypeDef *pdev, uint8_t lun, uint8_t *pa
 
   /* Calculate the total length of the report LUNs buffer */
   total_length = lun_list_length + 8U;
-
-  /* Clamp to allocation length from CDB bytes 6-9 */
-  alloc_len = ((uint32_t)params[6] << 24) |
-              ((uint32_t)params[7] << 16) |
-              ((uint32_t)params[8] <<  8) |
-              (uint32_t)params[9];
-
-  if (alloc_len < total_length)
-  {
-    total_length = alloc_len;
-  }
 
   /* Update the BOT data with the report LUNs buffer */
   (void)SCSI_UpdateBotData(hmsc, lun_report, (uint16_t)total_length);
@@ -1343,17 +1126,11 @@ static int8_t SCSI_ReceiveDiagnosticResults(USBD_HandleTypeDef *pdev, uint8_t lu
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
   uint16_t allocation_length;
 
-  if (hmsc == NULL)
-  {
-    return -1;
-  }
-
   /* Extract the allocation length from the CDB */
   allocation_length = (((uint16_t)params[3] << 8) | (uint16_t)params[4]);
 
   if (allocation_length == 0U)
   {
-    hmsc->bot_data_length = 0U;
     return 0;
   }
 
@@ -1381,26 +1158,14 @@ static int8_t SCSI_CheckAddressRange(USBD_HandleTypeDef *pdev, uint8_t lun,
                                      uint32_t blk_offset, uint32_t blk_nbr)
 {
   USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
-  USBD_StorageTypeDef *storage = pdev->pUserData[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk;
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
 
   if (hmsc == NULL)
   {
     return -1;
   }
 
-  p_scsi_blk = &hmsc->scsi_blk[lun];
-
-  /* Refresh cached capacity for this LUN so multi-LUN configs
-     with different sizes use the correct block count. */
-  if ((storage->GetCapacity(lun, &p_scsi_blk->nbr, &p_scsi_blk->size) != 0) ||
-      (p_scsi_blk->size == 0U) || (p_scsi_blk->size > MSC_MEDIA_PACKET))
-  {
-    SCSI_SenseCode(pdev, lun, NOT_READY, MEDIUM_NOT_PRESENT);
-    return -1;
-  }
-
-  if ((blk_nbr > p_scsi_blk->nbr) || (blk_offset > (p_scsi_blk->nbr - blk_nbr)))
+  if ((blk_offset + blk_nbr) > p_scsi_blk->nbr)
   {
     SCSI_SenseCode(pdev, lun, ILLEGAL_REQUEST, ADDRESS_OUT_OF_RANGE);
     return -1;
@@ -1409,104 +1174,107 @@ static int8_t SCSI_CheckAddressRange(USBD_HandleTypeDef *pdev, uint8_t lun,
   return 0;
 }
 
-/* Each storage request and USB data stage must cover the same whole blocks. */
-static uint32_t SCSI_ChunkBlocks(const USBD_MSC_BOT_LUN_TypeDef *blk)
-{
-  return MIN(blk->len, (uint32_t)MSC_MEDIA_PACKET / blk->size);
-}
-
-/* Only successfully transferred blocks advance the LBA and CSW residue. */
-void SCSI_CompleteIO(USBD_HandleTypeDef *pdev, int result)
-{
-  USBD_MSC_BOT_HandleTypeDef *hmsc = pdev->pClassDataCmsit[pdev->classId];
-  uint8_t lun = hmsc->cbw.bLUN;
-  USBD_MSC_BOT_LUN_TypeDef *blk = &hmsc->scsi_blk[lun];
-  uint32_t blocks = SCSI_ChunkBlocks(blk);
-  uint32_t len = blocks * blk->size;
-
-  if (result == 0)
-  {
-    blk->addr += blocks;
-    hmsc->csw.dDataResidue -= len;
-  }
-  else if (hmsc->bot_state == USBD_BOT_DATA_IN)
-  {
-    SCSI_SenseCode(pdev, lun, HARDWARE_ERROR, UNRECOVERED_READ_ERROR);
-    /* CLEAR_FEATURE ends the stalled IN phase and requests the failed CSW. */
-    (void)USBD_LL_StallEP(pdev, MSCInEpAdd);
-    return;
-  }
-  else if (hmsc->bot_state == USBD_BOT_DATA_OUT)
-  {
-    SCSI_SenseCode(pdev, lun, HARDWARE_ERROR, WRITE_FAULT);
-    hmsc->bot_state = USBD_BOT_DISCARD_OUT;
-  }
-
-  /* A failed write still consumes the host's remaining OUT packets. */
-  blk->len -= blocks;
-  if (hmsc->bot_state == USBD_BOT_DATA_IN)
-  {
-    if (blk->len == 0U)
-    {
-      hmsc->bot_state = USBD_BOT_LAST_DATA_IN;
-    }
-    (void)USBD_LL_Transmit(pdev, MSCInEpAdd, hmsc->bot_data, len);
-  }
-  else if (blk->len == 0U)
-  {
-    MSC_BOT_SendCSW(pdev, hmsc->bot_state == USBD_BOT_DISCARD_OUT ?
-                    USBD_CSW_CMD_FAILED : USBD_CSW_CMD_PASSED);
-  }
-  else
-  {
-    len = SCSI_ChunkBlocks(blk) * blk->size;
-    (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, hmsc->bot_data, len);
-  }
-}
-
+/**
+  * @brief  SCSI_ProcessRead
+  *         Handle Read Process
+  * @param  lun: Logical unit number
+  * @retval status
+  */
 static int8_t SCSI_ProcessRead(USBD_HandleTypeDef *pdev, uint8_t lun)
 {
-  USBD_MSC_BOT_HandleTypeDef *hmsc = pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *blk = &hmsc->scsi_blk[lun];
-  USBD_StorageTypeDef *storage = pdev->pUserData[pdev->classId];
-  uint32_t blocks = SCSI_ChunkBlocks(blk);
-  int8_t rc;
+  USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
+  uint32_t len;
 
-  if (blocks == 0U)
+  if (hmsc == NULL)
   {
-    hmsc->bot_state = USBD_BOT_NO_DATA;
-    hmsc->bot_data_length = 0U;
-    return 0;
+    return -1;
   }
-  rc = storage->Read(lun, hmsc->bot_data, blk->addr, (uint16_t)blocks);
-  if (rc != MSC_IO_PENDING)
+
+  len = p_scsi_blk->len * p_scsi_blk->size;
+
+#ifdef USE_USBD_COMPOSITE
+  /* Get the Endpoints addresses allocated for this class instance */
+  MSCInEpAdd = USBD_CoreGetEPAdd(pdev, USBD_EP_IN, USBD_EP_TYPE_BULK, (uint8_t)pdev->classId);
+#endif /* USE_USBD_COMPOSITE */
+
+  len = MIN(len, MSC_MEDIA_PACKET);
+
+  if (((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->Read(lun, hmsc->bot_data,
+                                                                    p_scsi_blk->addr,
+                                                                    (len / p_scsi_blk->size)) < 0)
   {
-    SCSI_CompleteIO(pdev, rc);
+    SCSI_SenseCode(pdev, lun, HARDWARE_ERROR, UNRECOVERED_READ_ERROR);
+    return -1;
   }
+
+  (void)USBD_LL_Transmit(pdev, MSCInEpAdd, hmsc->bot_data, len);
+
+  p_scsi_blk->addr += (len / p_scsi_blk->size);
+  p_scsi_blk->len -= (len / p_scsi_blk->size);
+
+  /* case 6 : Hi = Di */
+  hmsc->csw.dDataResidue -= len;
+
+  if (p_scsi_blk->len == 0U)
+  {
+    hmsc->bot_state = USBD_BOT_LAST_DATA_IN;
+  }
+
   return 0;
 }
 
+/**
+  * @brief  SCSI_ProcessWrite
+  *         Handle Write Process
+  * @param  lun: Logical unit number
+  * @retval status
+  */
 static int8_t SCSI_ProcessWrite(USBD_HandleTypeDef *pdev, uint8_t lun)
 {
-  USBD_MSC_BOT_HandleTypeDef *hmsc = pdev->pClassDataCmsit[pdev->classId];
-  USBD_MSC_BOT_LUN_TypeDef *blk = &hmsc->scsi_blk[lun];
-  USBD_StorageTypeDef *storage = pdev->pUserData[pdev->classId];
-  uint32_t blocks = SCSI_ChunkBlocks(blk);
-  int8_t rc = -1;
+  USBD_MSC_BOT_HandleTypeDef *hmsc = (USBD_MSC_BOT_HandleTypeDef *)pdev->pClassDataCmsit[pdev->classId];
+  USBD_MSC_BOT_LUN_TypeDef *p_scsi_blk = &hmsc->scsi_blk[lun];
+  uint32_t len;
 
-  if (USBD_LL_GetRxDataSize(pdev, MSCOutEpAdd) != blocks * blk->size)
+  if (hmsc == NULL)
   {
-    MSC_BOT_SendCSW(pdev, USBD_CSW_PHASE_ERROR);
-    return 0;
+    return -1;
   }
-  if (hmsc->bot_state != USBD_BOT_DISCARD_OUT)
+
+  len = p_scsi_blk->len * p_scsi_blk->size;
+
+#ifdef USE_USBD_COMPOSITE
+  /* Get the Endpoints addresses allocated for this class instance */
+  MSCOutEpAdd = USBD_CoreGetEPAdd(pdev, USBD_EP_OUT, USBD_EP_TYPE_BULK, (uint8_t)pdev->classId);
+#endif /* USE_USBD_COMPOSITE */
+
+  len = MIN(len, MSC_MEDIA_PACKET);
+
+  if (((USBD_StorageTypeDef *)pdev->pUserData[pdev->classId])->Write(lun, hmsc->bot_data, p_scsi_blk->addr,
+                                                                     (len / p_scsi_blk->size)) < 0)
   {
-    rc = storage->Write(lun, hmsc->bot_data, blk->addr, (uint16_t)blocks);
+    SCSI_SenseCode(pdev, lun, HARDWARE_ERROR, WRITE_FAULT);
+    return -1;
   }
-  if (rc != MSC_IO_PENDING)
+
+  p_scsi_blk->addr += (len / p_scsi_blk->size);
+  p_scsi_blk->len -= (len / p_scsi_blk->size);
+
+  /* case 12 : Ho = Do */
+  hmsc->csw.dDataResidue -= len;
+
+  if (p_scsi_blk->len == 0U)
   {
-    SCSI_CompleteIO(pdev, rc);
+    MSC_BOT_SendCSW(pdev, USBD_CSW_CMD_PASSED);
   }
+  else
+  {
+    len = MIN((p_scsi_blk->len * p_scsi_blk->size), MSC_MEDIA_PACKET);
+
+    /* Prepare EP to Receive next packet */
+    (void)USBD_LL_PrepareReceive(pdev, MSCOutEpAdd, hmsc->bot_data, len);
+  }
+
   return 0;
 }
 

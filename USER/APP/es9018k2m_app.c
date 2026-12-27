@@ -3,6 +3,7 @@
 
 #include <string.h>
 #include "main.h"
+#include "log.h"
 
 /* =========================================================
  * 内部错误码
@@ -76,19 +77,65 @@ static int32_t dac_bus_write(
 )
 {
     es9018k2m_app_t *app = (es9018k2m_app_t *)handle;
+    HAL_StatusTypeDef status;
+    uint8_t buf[9];
 
-    if (app == NULL || app->bus == NULL || data == NULL)
+    if (app == NULL || app->bus == NULL || data == NULL || len == 0U)
     {
         return APP_ERROR;
     }
 
-    return (I2C_Mem_Write(
-                app->bus,
-                app->config.dev_addr,
-                reg,
-                (uint8_t *)data,
-                len
-            ) == HAL_OK) ? APP_OK : APP_I2C_ERROR;
+    if (len > (uint16_t)(sizeof(buf) - 1U))
+    {
+        return APP_INVALID_PARAM;
+    }
+
+    /*
+     * 与 Arduino Wire 等价的事务：一次 START 内发送 [寄存器地址, 数据...]，STOP 结束。
+     * 使用 Master_Transmit 而不是 Mem_Write，避免不同 HAL/时序下存储地址阶段的行为差异。
+     */
+    buf[0] = reg;
+    memcpy(&buf[1], data, len);
+
+    status = I2C_Write(
+                 app->bus,
+                 app->reg.dev_addr,
+                 buf,
+                 (uint16_t)(len + 1U)
+             );
+
+    if (status != HAL_OK)
+    {
+        /* 偶发 NACK/总线卡死：恢复总线后重试一次，避免整条启动序列失败 */
+        log_printf("[DAC] i2c write reg=0x%02X fail, recover+retry\r\n", (unsigned)reg);
+        I2C_Bus_Recover(app->bus);
+        HAL_Delay(2U);
+
+        status = I2C_Write(
+                     app->bus,
+                     app->reg.dev_addr,
+                     buf,
+                     (uint16_t)(len + 1U)
+                 );
+    }
+
+    if (status != HAL_OK)
+    {
+        /* 仍失败则回退到 HAL 寄存器写再试一次，绕过异常的总线状态 */
+        log_printf("[DAC] raw write reg=0x%02X fail, try mem-write\r\n", (unsigned)reg);
+        status = I2C_Mem_Write(
+                     app->bus,
+                     app->reg.dev_addr,
+                     reg,
+                     (uint8_t *)data,
+                     len
+                 );
+    }
+
+    if (status != HAL_OK)
+        return APP_I2C_ERROR;
+
+    return APP_OK;
 }
 
 
@@ -100,19 +147,40 @@ static int32_t dac_bus_read(
 )
 {
     es9018k2m_app_t *app = (es9018k2m_app_t *)handle;
+    HAL_StatusTypeDef status;
 
     if (app == NULL || app->bus == NULL || data == NULL)
     {
         return APP_ERROR;
     }
 
-    return (I2C_Mem_Read(
-                app->bus,
-                app->config.dev_addr,
-                reg,
-                data,
-                len
-            ) == HAL_OK) ? APP_OK : APP_I2C_ERROR;
+    status = I2C_Mem_Read(
+                 app->bus,
+                 app->reg.dev_addr,
+                 reg,
+                 data,
+                 len
+             );
+
+    if (status != HAL_OK)
+    {
+        log_printf("[DAC] i2c read reg=0x%02X fail, recover+retry\r\n", (unsigned)reg);
+        I2C_Bus_Recover(app->bus);
+        HAL_Delay(2U);
+
+        status = I2C_Mem_Read(
+                     app->bus,
+                     app->reg.dev_addr,
+                     reg,
+                     data,
+                     len
+                 );
+    }
+
+    if (status != HAL_OK)
+        return APP_I2C_ERROR;
+
+    return APP_OK;
 }
 
 
@@ -356,7 +424,7 @@ int32_t es9018k2m_app_init(
         return APP_INVALID_PARAM;
     }
 
-    if (bus->hi2c == NULL)
+    if (bus->hi2c == NULL || bus->hi2c->Instance == NULL)
     {
         return APP_ERROR;
     }
@@ -380,9 +448,8 @@ int32_t es9018k2m_app_init(
 
     /*
      * 关键：
-     * handle 指向 APP 对象，
-     * 回调通过 app->bus 和 app->config.dev_addr
-     * 访问指定的 DAC。
+     * handle 指向 APP 对象，回调通过 app->bus 访问共享 I2C，
+     * reg.dev_addr 是寄存器驱动唯一使用的 7-bit 地址。
      */
     app->reg.handle = app;
     app->reg.dev_addr = app->config.dev_addr;
@@ -402,6 +469,7 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
 {
     int32_t ret;
     uint32_t soft_start_ms;
+    const char *step = "validate";
 
     if (app == NULL)
     {
@@ -419,6 +487,11 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
     }
 
     app->state = ES9018K2M_APP_STATE_STARTING;
+    log_printf("[DAC] start addr=0x%02X I2C%u bit=%u fmt=%u\r\n",
+               (unsigned)app->reg.dev_addr,
+               (unsigned)(app->bus->hi2c->Instance == I2C1 ? 1U : 0U),
+               (unsigned)app->config.i2s_bit_depth,
+               (unsigned)app->config.i2s_format);
 
     /*
      * 1. 硬件复位
@@ -435,48 +508,57 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
     /*
      * 2. 检查 DAC 是否应答
      */
-    if (I2C_IsDeviceReady(
+    step = "address-probe";
+    ret = (int32_t)I2C_IsDeviceReady(
             app->bus,
-            app->config.dev_addr,
+            app->reg.dev_addr,
             3U,
             100U
-        ) != HAL_OK)
+        );
+    if (ret != HAL_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
      * 3. 初始化寄存器驱动
      */
+    step = "register-context";
     ret = es9018k2m_init(&app->reg);
 
     if (ret != 0)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
-     * 4. 软件复位
+     * 4. 读 Reg0x01 验证 I2C 读通路（默认 0x8C = 32bit I2S）
+     *
+     * 不再先写 Reg0x00 soft_reset：硬件复位已由 HardwareInitTask 的 DAC_RST 脉冲完成，
+     * 且写软复位期间芯片可能复位 I2C 状态机，导致本次事务 NACK 使整个初始化中断。
+     * 先读后写还能确认当前总线与芯片状态，便于定位是读还是写有问题。
      */
-    ret = es9018k2m_reset(&app->reg);
-
-    if (ret != 0)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
-    }
+        uint8_t cur_cfg = 0U;
 
-    HAL_Delay(10U);
+        step = "read-reg01-check";
+        if (es9018k2m_read_reg(&app->reg, ES9018K2M_REG_INPUT_CFG, &cur_cfg) != 0)
+        {
+            ret = APP_I2C_ERROR;
+            goto start_error;
+        }
+
+        log_printf("[DAC] reg01 initial=0x%02X\r\n", (unsigned)cur_cfg);
+    }
 
     /*
      * 5. 先静音
      */
+    step = "mute-read-modify-write-reg07";
     if (dac_write_mute(app, 1U) != APP_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        ret = APP_I2C_ERROR;
+        goto start_error;
     }
 
     app->muted = 1U;
@@ -487,38 +569,48 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
      * 必须先写入时间配置，
      * 否则软件等待时间和 DAC 实际渐变时间可能不一致。
      */
+    step = "soft-start-time-read-modify-write-reg0e";
     if (dac_set_soft_start_time(
             app,
             app->config.soft_start_time
         ) != APP_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        ret = APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
      * 7. 关闭 Soft Start 输出状态，
      * 让 DAC 输出渐变到 Ground。
      */
+    step = "soft-start-mode-read-modify-write-reg0e";
     if (dac_write_soft_start(app, 0U) != APP_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        ret = APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
      * 8. 配置 I2S 格式
+     *
+     * APP 的 i2s_format 是枚举（0=I2S, 1=LJ），需要转换成寄存器位定义：
+     * I2S -> i2s_mode=2'd0 (0x00)，LJ -> i2s_mode=2'd1 (0x10)。
      */
-    ret = es9018k2m_set_i2s_format(
-              &app->reg,
-              app->config.i2s_bit_depth,
-              app->config.i2s_format
-          );
+    {
+        uint8_t fmt_bits = (app->config.i2s_format == ES9018K2M_APP_LJ)
+                               ? ES9018K2M_MODE_LJ
+                               : ES9018K2M_MODE_I2S;
+
+        step = "i2s-format-read-modify-write-reg01";
+        ret = es9018k2m_set_i2s_format(
+                  &app->reg,
+                  app->config.i2s_bit_depth,
+                  fmt_bits);
+    }
 
     if (ret != 0)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
@@ -526,6 +618,7 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
      *
      * 0x4A 保留默认配置及保留位。
      */
+    step = "soft-volume-write-reg06";
     ret = es9018k2m_write_reg(
               &app->reg,
               ES9018K2M_APP_REG_SOFT_VOL,
@@ -534,8 +627,7 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
 
     if (ret != 0)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
@@ -544,10 +636,11 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
      * APP 音量 0 对应 DAC 衰减值 0xFF，
      * 即约 -127.5dB。
      */
+    step = "initial-volume-write-reg0f-reg10";
     if (dac_write_volume(app, 0U) != APP_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        ret = APP_I2C_ERROR;
+        goto start_error;
     }
 
     app->current_volume = 0U;
@@ -556,10 +649,11 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
     /*
      * 11. 启用 Soft Start
      */
+    step = "soft-start-enable-read-modify-write-reg0e";
     if (dac_write_soft_start(app, 1U) != APP_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        ret = APP_I2C_ERROR;
+        goto start_error;
     }
 
     /*
@@ -578,10 +672,11 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
      * 当前音量接近 -127.5dB，
      * 后续由 app_process() 渐变到目标音量。
      */
+    step = "unmute-read-modify-write-reg07";
     if (dac_write_mute(app, 0U) != APP_OK)
     {
-        app->state = ES9018K2M_APP_STATE_ERROR;
-        return APP_I2C_ERROR;
+        ret = APP_I2C_ERROR;
+        goto start_error;
     }
 
     app->muted = 0U;
@@ -589,8 +684,21 @@ int32_t es9018k2m_app_start(es9018k2m_app_t *app)
     app->last_volume_tick = HAL_GetTick();
 
     app->state = ES9018K2M_APP_STATE_READY;
+    log_printf("[DAC] start complete addr=0x%02X soft_start_wait=%lu ms\r\n",
+               (unsigned)app->reg.dev_addr,
+               (unsigned long)soft_start_ms);
 
     return APP_OK;
+
+start_error:
+    log_printf("[DAC] start failed step=%s addr=0x%02X rc=%ld hal_state=0x%02lX hal_err=0x%08lX\r\n",
+               step,
+               (unsigned)app->reg.dev_addr,
+               (long)ret,
+               (unsigned long)HAL_I2C_GetState(app->bus->hi2c),
+               (unsigned long)HAL_I2C_GetError(app->bus->hi2c));
+    app->state = ES9018K2M_APP_STATE_ERROR;
+    return APP_I2C_ERROR;
 }
 
 
