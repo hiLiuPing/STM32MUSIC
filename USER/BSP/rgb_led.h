@@ -5,6 +5,7 @@
 
 #include "multi_led.h"
 #include <stdint.h>
+#include <stdbool.h>
 
 /* ================= Color ================= */
 
@@ -75,6 +76,9 @@ void RGB_Init(RGB_Object_t *rgb,
 
 void RGB_Update(RGB_Object_t *rgb,
                 uint32_t dt);
+
+/* 当前效果是否需要周期刷新（呼吸/彩虹/闪烁/心跳运行中返回 true，静态/关闭返回 false）。 */
+bool RGB_IsAnimating(const RGB_Object_t *rgb);
 
 void RGB_SendCmd(RGB_Object_t *rgb,
                  RGB_Effect_t effect,

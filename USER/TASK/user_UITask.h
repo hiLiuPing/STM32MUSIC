@@ -1,7 +1,18 @@
 #ifndef __USER_UITASK_H__
 #define __USER_UITASK_H__
 
-/* LUMEN UI 任务：等待硬件就绪后运行 LUMEN 主循环（不返回）。 */
+/*
+ * LUMEN UI 任务：等待任务通知驱动，不再 10ms 无条件轮询。
+ * 通知位（xTaskNotify eSetBits -> UITask）：
+ *   - UI_NOTIFY_KEY      : KeyManllegeTask 已向 ui_key_queue 投递按键；
+ *   - UI_NOTIFY_MUSIC_EVT: AudioTask/StorageTask 已向 music_evt_queue 投递播放/重建事件；
+ *   - UI_NOTIFY_RTC_TICK : RTC 1Hz 唤醒中断秒计数已递增（驱动自动息屏计时/后续 Stop 唤醒）。
+ * 无事件时按 Lumen_PortNextWakeMs() 决定：动画期 10ms，静止亮屏 1000ms，息屏无限等待。
+ */
+#define UI_NOTIFY_KEY          (1UL << 0)
+#define UI_NOTIFY_MUSIC_EVT    (1UL << 1)
+#define UI_NOTIFY_RTC_TICK     (1UL << 2)
+
 void UITask(void *argument);
 
 #endif

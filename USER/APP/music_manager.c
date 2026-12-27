@@ -125,7 +125,11 @@ static void send_storage_cmd(uint8_t type, uint32_t arg32, uint32_t session, uin
     s_scmd.arg32 = arg32;
     s_scmd.session = session;
     s_scmd.track_id = track_id;
-    (void)xQueueSend(storage_cmd_queue, &s_scmd, pdMS_TO_TICKS(100U));
+    if (xQueueSend(storage_cmd_queue, &s_scmd, pdMS_TO_TICKS(100U)) == pdTRUE &&
+        StorageTaskHandle != NULL)
+    {
+        (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
+    }
 }
 
 static void send_audio_cmd(uint8_t type, uint32_t arg32, uint32_t session, uint32_t track_id)
@@ -139,7 +143,11 @@ static void send_audio_cmd(uint8_t type, uint32_t arg32, uint32_t session, uint3
     s_acmd.arg32 = arg32;
     s_acmd.session = session;
     s_acmd.track_id = track_id;
-    (void)xQueueSend(audio_cmd_queue, &s_acmd, pdMS_TO_TICKS(100U));
+    if (xQueueSend(audio_cmd_queue, &s_acmd, pdMS_TO_TICKS(100U)) == pdTRUE &&
+        AudioTaskHandle != NULL)
+    {
+        (void)xTaskNotify(AudioTaskHandle, AUDIO_NOTIFY_CMD, eSetBits);
+    }
 }
 
 static void start_track(uint32_t index)

@@ -39,6 +39,7 @@ TaskHandle_t AudioTaskHandle = NULL;
 
 /* 消息队列 ----------------------------------------------------------------*/
 QueueHandle_t Key_Power_queue = NULL;
+QueueHandle_t ui_key_queue = NULL;
 QueueHandle_t LED_cmd_queue = NULL;
 QueueHandle_t storage_cmd_queue = NULL;
 QueueHandle_t storage_resp_queue = NULL;
@@ -90,12 +91,14 @@ void User_Tasks_Init(void)
 
     /* 1. 创建消息队列 */
     Key_Power_queue = xQueueCreate(5, sizeof(key_event_t));
+    ui_key_queue = xQueueCreate(8, sizeof(key_event_t));
     LED_cmd_queue = xQueueCreate(5, sizeof(LED_EVT_t));
     storage_cmd_queue = xQueueCreate(3, sizeof(storage_cmd_t));
     storage_resp_queue = xQueueCreate(1, sizeof(storage_resp_t));
     audio_cmd_queue = xQueueCreate(4, sizeof(audio_cmd_t));
     music_evt_queue = xQueueCreate(6, sizeof(music_event_t));
     User_Tasks_RequireHandle(Key_Power_queue);
+    User_Tasks_RequireHandle(ui_key_queue);
     User_Tasks_RequireHandle(LED_cmd_queue);
     User_Tasks_RequireHandle(storage_cmd_queue);
     User_Tasks_RequireHandle(storage_resp_queue);

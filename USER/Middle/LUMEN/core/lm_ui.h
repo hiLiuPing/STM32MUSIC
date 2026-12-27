@@ -42,6 +42,7 @@ typedef struct {
 typedef struct {
     void *ctx;
     uint32_t (*millis)(void *ctx);                  /* monotonic ms         */
+    uint32_t (*seconds)(void *ctx);                 /* optional monotonic 1 Hz tick, used for auto-sleep timing */
     uint8_t  (*read_keys)(void *ctx);               /* LM_KEYBIT mask, NULL if the port pushes events */
     void     (*haptic)(void *ctx, uint16_t ms);     /* optional             */
     bool     (*rtc_get)(void *ctx, lm_datetime_t *dt);   /* optional        */
@@ -71,6 +72,10 @@ typedef struct {
     void (*focus)(lm_page_t *p, float r[4]);
     /* optional: expose the dominant animation for tooling */
     const lm_spring_t *(*probe)(lm_page_t *p, const char **label);
+    /* optional: page has a time-driven animation in flight even if the last
+     * frames produced no pixel change (e.g. a splash waiting on a timeline).
+     * Returning true keeps the port awake at frame rate instead of sleeping. */
+    bool (*busy)(lm_page_t *p);
 } lm_page_ops_t;
 
 struct lm_page {
@@ -151,6 +156,7 @@ struct lm_ui {
     lm_power_t power;
     lm_tween_t power_tw;
     float    idle;
+    uint32_t idle_mark;     /* port->seconds() value at last activity */
     bool     dimmed;
     lm_spring_t bright, dim;
     lm_tween_t  inv_tw;

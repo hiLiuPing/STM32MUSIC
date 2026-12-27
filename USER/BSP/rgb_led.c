@@ -269,6 +269,24 @@ void RGB_SendCmd(RGB_Object_t *rgb,
 
 /* ================= Update ================= */
 
+bool RGB_IsAnimating(const RGB_Object_t *rgb)
+{
+    if ((rgb == NULL) || (rgb->enable == 0U))
+    {
+        return false;
+    }
+    switch (rgb->effect)
+    {
+    case RGB_EFFECT_BREATH:
+    case RGB_EFFECT_RAINBOW:
+    case RGB_EFFECT_BLINK:
+    case RGB_EFFECT_HEARTBEAT:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void RGB_Update(RGB_Object_t *rgb,
                 uint32_t dt)
 {

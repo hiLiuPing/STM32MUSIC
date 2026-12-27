@@ -23,6 +23,7 @@ extern "C" {
 
 /* 消息队列 */
 extern QueueHandle_t Key_Power_queue;   /* KeyTask -> 按键事件（key_event_t） */
+extern QueueHandle_t ui_key_queue;      /* KeyManllegeTask -> UITask 页面消费按键（key_event_t） */
 extern QueueHandle_t LED_cmd_queue;     /* 按键/应用 -> LED 灯效命令（LED_EVT_t） */
 extern QueueHandle_t storage_cmd_queue; /* UI/MusicManager -> StorageTask（storage_cmd_t） */
 extern QueueHandle_t storage_resp_queue;/* StorageTask -> UI（storage_resp_t） */

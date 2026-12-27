@@ -27,6 +27,7 @@
 
 #include "main.h"
 #include "rtc.h"
+#include "key.h"
 #include "log.h"
 #include "st7305_2p9_bw.h"
 
@@ -35,6 +36,8 @@
 #include "usb_msc_app.h"
 #include "music_manager.h"
 #include "lm_overlay.h"
+#include "user_TasksInit.h"
+#include "user_UITask.h"
 #include "user_StorageTask.h"
 
 /* ================================================================ 配置 */
@@ -58,6 +61,23 @@
 static lm_ui_t s_ui;
 static bool    s_ready;
 static bool    s_panel_power_ready;   /* 初始化完成后才允许 0x28/0x29 控制 */
+static volatile uint32_t s_rtc_1hz_count;   /* RTC 1Hz 唤醒中断秒计数 */
+
+/* ================================================================ RTC 1Hz 唤醒 */
+/* MX_RTC_Init 配置的 RTC 唤醒定时器（1Hz）每来一次中断计数 +1；
+ * 用于自动息屏计时，后续 Stop 模式下也作为 1s 节拍唤醒源。 */
+void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
+{
+    BaseType_t woken = pdFALSE;
+
+    (void)hrtc;
+    s_rtc_1hz_count++;
+    if (s_ready && (s_ui.power != LM_PWR_OFF) && (UITaskHandle != NULL))
+    {
+        (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_RTC_TICK, eSetBits, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
+}
 
 /* ================================================================ 日志 */
 static void lumen_log(const char *fmt, ...)
@@ -137,7 +157,15 @@ static void port_power(void *ctx, bool on)
 static uint32_t port_millis(void *ctx)
 {
     (void)ctx;
-    return HAL_GetTick();
+    /* 使用 RTOS tick：tickless idle 期间 HAL 的 TIM6 时基被挂起，
+     * FreeRTOS tick 会在退出休眠时补偿，UI 动画时间轴保持连续。 */
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+static uint32_t port_seconds(void *ctx)
+{
+    (void)ctx;
+    return s_rtc_1hz_count;
 }
 
 static uint8_t port_keys(void *ctx)
@@ -221,6 +249,42 @@ lm_ui_t *Lumen_GetUi(void)
     return s_ready ? &s_ui : NULL;
 }
 
+/*
+ * 把 KeyTask/KeyManllegeTask 分发来的原始按键事件映射成 LUMEN 事件并投递。
+ * 实际消费顺序由 LUMEN 事件链决定：
+ *   modal overlay -> 全局手势(BACK LONG) -> 当前页面 ops->key() -> 默认 BACK 返回。
+ * 注意：必须在 UI 任务上下文调用（内部只写 LUMEN 事件队列，非阻塞）。
+ */
+void Lumen_HandleKeyEvent(const key_event_t *evt)
+{
+    lm_key_t key;
+    lm_kind_t kind;
+
+    if ((!s_ready) || (evt == NULL))
+    {
+        return;
+    }
+
+    switch (evt->id)
+    {
+    case KEY_ID_LEFT:  key = LM_KEY_PREV; break;
+    case KEY_ID_RIGHT: key = LM_KEY_NEXT; break;
+    case KEY_ID_OK:    key = LM_KEY_OK;   break;
+    case KEY_ID_B:     key = LM_KEY_BACK; break;
+    default:           return;
+    }
+
+    switch (evt->type)
+    {
+    case KEY_EVT_CLICK:  kind = LM_PRESS;  break;
+    case KEY_EVT_LONG:   kind = LM_LONG;   break;
+    case KEY_EVT_REPEAT: kind = LM_REPEAT; break;
+    default:             return;
+    }
+
+    lm_ui_post(&s_ui, key, kind);
+}
+
 int Lumen_PortInit(void)
 {
     lm_port_t port = {0};
@@ -249,7 +313,10 @@ int Lumen_PortInit(void)
     ST7305_DisplayOn(true);
 
     port.millis        = port_millis;
-    port.read_keys     = port_keys;
+    port.seconds       = port_seconds;
+    /* 按键统一走 KeyTask -> KeyManllegeTask -> ui_key_queue -> UITask，
+     * 这里不再由 LUMEN 直接轮询 GPIO，避免双份扫描/双份事件。 */
+    port.read_keys     = NULL;
     port.rtc_get       = port_rtc_get;
     port.settings_load = port_settings_load;
     port.settings_save = port_settings_save;
@@ -272,6 +339,21 @@ int Lumen_PortInit(void)
               (int)ST7305_LANDSCAPE_WIDTH, (int)ST7305_LANDSCAPE_HEIGHT,
               (unsigned)port_keys(NULL));
     return 0;
+}
+
+uint32_t Lumen_PortNextWakeMs(void)
+{
+    if (!s_ready)
+    {
+        return 100U;
+    }
+    if (s_ui.power != LM_PWR_OFF)
+    {
+        /* 动画/转场/亮屏过渡期按帧率推进，静止亮屏时每秒醒来检查时钟与自动息屏 */
+        return lm_ui_idle(&s_ui) ? 1000U : LUMEN_TASK_PERIOD_MS;
+    }
+    /* 息屏：仅在 U 盘模式需要每秒同步一次开关状态，否则等待按键/音乐事件通知 */
+    return (lm_setting(&s_ui, S_USB) != 0) ? 1000U : 0xFFFFFFFFUL;
 }
 
 void Lumen_Tick(void)
@@ -305,28 +387,4 @@ void Lumen_Tick(void)
         }
     }
     lm_ui_tick(&s_ui);
-}
-
-void Lumen_Task(void *argument)
-{
-    (void)argument;
-
-    if (!s_ready)
-    {
-        if (Lumen_PortInit() != 0)
-        {
-            lumen_log("[LUMEN] st7305 init failed");
-        }
-    }
-
-    for (;;)
-    {
-        Lumen_Tick();
-        vTaskDelay(pdMS_TO_TICKS(LUMEN_TASK_PERIOD_MS));
-    }
-}
-
-void lumen_run(void)
-{
-    Lumen_Task(NULL);
 }

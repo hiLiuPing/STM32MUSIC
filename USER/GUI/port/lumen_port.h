@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 
+#include "key.h"
 #include "lm_ui.h"
 
 #ifdef __cplusplus
@@ -25,14 +26,19 @@ int Lumen_PortInit(void);
 /* 返回 LUMEN 实例（未初始化时为 NULL）。 */
 lm_ui_t *Lumen_GetUi(void);
 
-/* 执行一帧：读按键 -> 更新动画/页面 -> 刷屏（建议 10ms 周期）。 */
+/*
+ * 投递一个按键事件到 LUMEN：映射为 LM_KEY_* / LM_PRESS|LONG|REPEAT 后入队，
+ * 由 LUMEN 按“弹窗 -> 全局手势 -> 当前页面”顺序消费。
+ * 调用方：UITask 从 ui_key_queue 读取 KeyManllegeTask 分发的事件。
+ */
+void Lumen_HandleKeyEvent(const key_event_t *evt);
+
+/* 执行一帧：处理页面动画/定时器与刷屏（按键已由 UITask 经 Lumen_HandleKeyEvent 投递）。 */
 void Lumen_Tick(void);
 
-/* 独立 UI 任务入口：初始化失败时每秒重试，成功后循环 Lumen_Tick。 */
-void Lumen_Task(void *argument);
-
-/* 阻塞运行 LUMEN 主循环（Lumen_Task 的兼容接口，同样不返回）。 */
-void lumen_run(void);
+/* 返回 UI 任务下一次需要醒来推进帧的等待毫秒数；
+ * 0xFFFFFFFF 表示可无限期阻塞等待任务通知（息屏且无需定时检查时）。 */
+uint32_t Lumen_PortNextWakeMs(void);
 
 #ifdef __cplusplus
 }

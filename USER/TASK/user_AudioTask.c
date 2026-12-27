@@ -12,6 +12,8 @@
 
 #include "user_TasksInit.h"
 #include "user_AudioTask.h"
+#include "user_StorageTask.h"
+#include "user_UITask.h"
 #include "audio_service.h"
 #include "music_event.h"
 #include "audio_ring_buffer.h"
@@ -22,7 +24,6 @@
  * 减少跨读边界的搬移与欠流。放 CCM（CPU 专用，不占 SRAM1，DMA 不访问）。 */
 #define AUDIO_IN_BUF_SIZE     4096U
 #define AUDIO_PROGRESS_MS     500U
-#define AUDIO_DAC_RETRY_MS    300U    /* DAC 未就绪时每隔 300ms 尝试重新初始化 */
 #define AUDIO_MAX_SAMPLES_PER_CH   1152U   /* MPEG1 Layer3 每帧最大 1152 样本/声道 */
 
 enum
@@ -68,7 +69,6 @@ static uint32_t s_ring_min_used = 0xFFFFFFFFUL;
 static uint32_t s_ring_underrun_count = 0U;
 static uint32_t s_last_ring_log_ms = 0U;
 static uint32_t s_last_logged_rate = 0U;
-static uint32_t s_dac_retry_ms = 0U;
 /* 调试统计：peak 为自上次心跳以来输出样本绝对峰值（增益后）；
  * s_last_hb_ms 心跳时间；s_last_wait_log_ms 等待数据日志节流 */
 static uint32_t s_peak = 0U;
@@ -92,7 +92,15 @@ static void send_event(uint8_t type, uint32_t value, uint32_t aux)
     s_evt.track_id = s_track_id;
     s_evt.value = value;
     s_evt.aux = aux;
-    (void)xQueueSend(music_evt_queue, &s_evt, pdMS_TO_TICKS(5U));
+    if (xQueueSend(music_evt_queue, &s_evt, pdMS_TO_TICKS(5U)) == pdTRUE)
+    {
+        /* 通知 UI 消费音乐事件；500ms 进度心跳不唤醒息屏中的 UI，
+         * 亮屏时 UI 本身处于动画帧循环会照常读取进度。 */
+        if ((type != (uint8_t)MUSIC_EVT_PROGRESS) && (UITaskHandle != NULL))
+        {
+            (void)xTaskNotify(UITaskHandle, UI_NOTIFY_MUSIC_EVT, eSetBits);
+        }
+    }
 }
 
 static int ring_read_current(uint8_t *dst, int max_len)
@@ -115,7 +123,7 @@ static int ring_read_current(uint8_t *dst, int max_len)
         /* 通知 StorageTask 环形缓冲出现空位，继续读文件 */
         if (StorageTaskHandle != NULL)
         {
-            (void)xTaskNotifyGive(StorageTaskHandle);
+            (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_RING, eSetBits);
         }
     }
     else if (!AudioRing_IsEof())
@@ -882,7 +890,8 @@ void AudioBsp_DmaHalfIsr(void)
 {
     BaseType_t woken = pdFALSE;
 
-    if (AudioTaskHandle != NULL)
+    /* 仅播放中且未暂停才唤醒任务补数据；暂停/空闲时 DMA 中断不再唤醒 CPU 任务 */
+    if ((AudioTaskHandle != NULL) && (s_state == AUDIO_STATE_PLAYING) && !s_paused)
     {
         (void)xTaskNotifyFromISR(AudioTaskHandle, AUDIO_NOTIFY_HALF0, eSetBits, &woken);
     }
@@ -893,7 +902,7 @@ void AudioBsp_DmaFullIsr(void)
 {
     BaseType_t woken = pdFALSE;
 
-    if (AudioTaskHandle != NULL)
+    if ((AudioTaskHandle != NULL) && (s_state == AUDIO_STATE_PLAYING) && !s_paused)
     {
         (void)xTaskNotifyFromISR(AudioTaskHandle, AUDIO_NOTIFY_HALF1, eSetBits, &woken);
     }
@@ -915,7 +924,6 @@ void AudioTask(void *argument)
     {
         audio_log_printf("[AUDIO] dac app init failed (will retry)\r\n");
     }
-    s_dac_retry_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     s_decoder = MP3InitDecoder();
     if (s_decoder == NULL)
     {
@@ -933,7 +941,9 @@ void AudioTask(void *argument)
         uint32_t bits = 0U;
         bool transport_changed = false;
 
-        (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &bits, pdMS_TO_TICKS(4U));
+        /* 纯事件驱动：命令发送方置 AUDIO_NOTIFY_CMD，StorageTask 置 AUDIO_NOTIFY_RING，
+         * DMA 半区 ISR 置 AUDIO_NOTIFY_HALF0/1；空闲/等待数据时无限期阻塞，无周期轮询。 */
+        (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &bits, portMAX_DELAY);
 
         if (audio_cmd_queue != NULL)
         {
@@ -954,20 +964,14 @@ void AudioTask(void *argument)
 
         DAC_App_Process();
 
-        /* DAC 未就绪（I2C 偶发 NACK/状态错误）时周期性重试初始化 */
+        /* DAC 引脚未就绪（异常路径）时在下次事件唤醒时重试初始化 */
         if (!DAC_App_IsReady())
         {
-            uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-            if ((uint32_t)(now_ms - s_dac_retry_ms) >= AUDIO_DAC_RETRY_MS)
+            if (DAC_App_Init() == 0)
             {
-                s_dac_retry_ms = now_ms;
-                if (DAC_App_Init() == 0)
-                {
-                    audio_log_printf("[AUDIO] dac re-init ok, ready\r\n");
-                    /* 重新初始化后按当前播放/暂停状态恢复静音与目标音量 */
-                    DAC_App_SetVolume(DAC_App_GetVolume());
-                    audio_update_mute();
-                }
+                audio_log_printf("[AUDIO] dac re-init ok, ready\r\n");
+                DAC_App_SetVolume(DAC_App_GetVolume());
+                audio_update_mute();
             }
         }
 

@@ -17,6 +17,13 @@ static void panel_power(lm_ui_t *ui, bool on)
     if (ui->port.set_power) ui->port.set_power(ui->port.ctx, on);
 }
 
+/* 重置自动息屏计时；有 1Hz 秒源时同时记录基准计数 */
+static void idle_reset(lm_ui_t *ui)
+{
+    ui->idle = 0.f;
+    if (ui->port.seconds) ui->idle_mark = ui->port.seconds(ui->port.ctx);
+}
+
 /* ======================================================================= init */
 void lm_ui_init(lm_ui_t *ui, const lm_port_t *port, const int32_t *defaults, int ndefaults)
 {
@@ -38,6 +45,7 @@ void lm_ui_init(lm_ui_t *ui, const lm_port_t *port, const int32_t *defaults, int
     lm_spring_init(&ui->bright, LM_MOTION_GENTLE, b, 500.f);
     lm_spring_init(&ui->dim, LM_MOTION_GENTLE, 1.f, 500.f);
     ui->power = LM_PWR_OFF;
+    idle_reset(ui);
     lm_tween_start(&ui->power_tw, 1, 1, 0.01f, LM_CURVE_LINEAR, 0);
     ui->contrast_sent = 0xFF;
     ui->force_full = true;
@@ -74,7 +82,7 @@ void lm_wake(lm_ui_t *ui)
     if (ui->power == LM_PWR_OFF || ui->power == LM_PWR_TURNING_OFF) {
         ui->power = LM_PWR_TURNING_ON;
         lm_tween_start(&ui->power_tw, 1, 0, 0.6f, LM_CURVE_LINEAR, 0);
-        ui->idle = 0;
+        idle_reset(ui);
         panel_power(ui, true);
         ui->force_full = true;
     }
@@ -313,7 +321,7 @@ static void dispatch(lm_ui_t *ui, lm_event_t e)
 
 static void handle_key(lm_ui_t *ui, lm_event_t e)
 {
-    ui->idle = 0;
+    idle_reset(ui);
     if (ui->power == LM_PWR_OFF || ui->power == LM_PWR_TURNING_OFF) { lm_wake(ui); return; }
     if (ui->dimmed) {                        /* first key only wakes the panel */
         ui->dimmed = false;
@@ -354,7 +362,7 @@ static void page_update(lm_page_t *p, float dt)
     if (p->ops->update) p->ops->update(p, dt);
 }
 
-static void update(lm_ui_t *ui, float dt)
+static void update(lm_ui_t *ui, float dt, float real_dt)
 {
     float adt = dt * (float)lm_get(&ui->settings, LM_S_MOTION) / 100.f;
 
@@ -367,13 +375,21 @@ static void update(lm_ui_t *ui, float dt)
     }
 
     if (ui->power == LM_PWR_ON) {
-        ui->idle += dt;
+        /* 自动息屏计时：端口提供 1Hz 秒源（RTC 唤醒中断计数）时按秒计数差计算，
+         * 不依赖 RTOS tick / UI 任务唤醒频率，后续进入 Stop 模式也能继续计时；
+         * 未提供时退回按真实经过时间累计。 */
+        if (ui->port.seconds) {
+            uint32_t now = ui->port.seconds(ui->port.ctx);
+            ui->idle = (float)(uint32_t)(now - ui->idle_mark);
+        } else {
+            ui->idle += real_dt;
+        }
         float lim = (float)lm_get(&ui->settings, LM_S_AUTOSLEEP);
-        if (lim > 0 && !ui->dimmed && ui->idle > lm_maxf(lim - 5.f, lim * 0.6f)) {
+        if (lim > 0 && !ui->dimmed && ui->idle >= lm_maxf(lim - 5.f, lim * 0.6f)) {
             ui->dimmed = true;
             lm_spring_set(&ui->dim, 0.25f);
         }
-        if (lim > 0 && ui->idle > lim) {
+        if (lim > 0 && ui->idle >= lim) {
             ui->dimmed = false;
             lm_spring_set(&ui->dim, 1.f);
             lm_sleep(ui);
@@ -413,7 +429,7 @@ static void update(lm_ui_t *ui, float dt)
         if (lm_tween_done(&ui->inv_tw)) ui->inv_active = false;
     }
     if (ui->settings.dirty) {
-        ui->save_timer += dt;
+        ui->save_timer += real_dt;
         if (ui->save_timer > 1.0f) {             /* debounce flash writes */
             ui->settings.dirty = 0;
             ui->save_timer = 0;
@@ -587,10 +603,13 @@ static void present(lm_ui_t *ui, float level)
 
 void lm_ui_step(lm_ui_t *ui, float dt)
 {
+    /* real_dt：真实经过时间（长休眠醒来后可能是 1s），只给逻辑计时用；
+     * 动画积分仍用钳制后的 dt，避免弹簧在大步长下发散。 */
+    float real_dt = dt > 0 ? dt : 0;
     if (dt > LM_MAX_DT) dt = LM_MAX_DT;
     if (dt < 0) dt = 0;
-    ui->ms += (uint32_t)(dt * 1000.f + 0.5f);
-    ui->time += dt;
+    ui->ms += (uint32_t)(real_dt * 1000.f + 0.5f);
+    ui->time += real_dt;
     if (ui->time > 3600.f) { ui->time -= 3600.f; ui->haptic_t -= 3600.f; }
     ui->frames++;
     if (dt > 0) ui->fps = ui->fps * 0.95f + 0.05f / dt;
@@ -599,7 +618,7 @@ void lm_ui_step(lm_ui_t *ui, float dt)
     lm_event_t e;
     while (lm_evq_pop(&ui->evq, &e)) handle_key(ui, e);
 
-    update(ui, dt);
+    update(ui, dt, real_dt);
     if (ui->power == LM_PWR_OFF) { ui->still_frames = (uint16_t)lm_mini(ui->still_frames + 1, 60000); return; }
 
     render(ui);
@@ -621,8 +640,14 @@ void lm_ui_tick(lm_ui_t *ui)
 
 bool lm_ui_idle(const lm_ui_t *ui)
 {
-    return !ui->tr.active && ui->still_frames > 30 && ui->power != LM_PWR_TURNING_ON &&
-           ui->power != LM_PWR_TURNING_OFF;
+    if (ui->tr.active) return false;
+    if (ui->nov > 0) return false;                 /* toast/dialog/sheet 仍在计时或动画 */
+    if (ui->power == LM_PWR_TURNING_ON || ui->power == LM_PWR_TURNING_OFF) return false;
+    if (ui->depth > 0) {
+        const lm_page_t *top = ui->stack[ui->depth - 1].page;
+        if (top->ops->busy && top->ops->busy((lm_page_t *)top)) return false;
+    }
+    return ui->still_frames > 30;
 }
 
 const void *lm_probe(lm_ui_t *ui, const char **label, float *value, float *target)

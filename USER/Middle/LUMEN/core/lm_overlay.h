@@ -34,11 +34,15 @@ void lm_dialog(lm_ui_t *ui, const lm_dialog_desc_t *d);
 
 typedef void (*lm_sheet_cb)(lm_ui_t *ui, int32_t value, void *ctx);
 
+typedef enum { LM_SHEET_ICON_SUN, LM_SHEET_ICON_CLOCK } lm_sheet_icon_t;
+
 typedef struct {
     const char *title;
     int32_t value, lo, hi, step;
     lm_sheet_cb on_change;
     void *ctx;
+    const char *unit;        /* value suffix, NULL = "%" */
+    lm_sheet_icon_t icon;    /* glyph on the left        */
 } lm_sheet_desc_t;
 
 void lm_sheet(lm_ui_t *ui, const lm_sheet_desc_t *d);

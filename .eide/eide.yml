@@ -60,6 +60,7 @@ virtualFolder:
                 - path: USER/APP/dac_app.c
                 - path: USER/APP/es9018k2m_app.c
                 - path: USER/APP/music_manager.c
+                - path: USER/APP/power_app.c
               folders: []
             - name: USB_DEVICE
               files:
@@ -281,12 +282,9 @@ virtualFolder:
               folders:
                 - name: GUI_APPS
                   files:
-                    - path: USER/GUI/apps/app_about.c
                     - path: USER/GUI/apps/app_boot.c
-                    - path: USER/GUI/apps/app_clock.c
                     - path: USER/GUI/apps/app_common.c
                     - path: USER/GUI/apps/app_home.c
-                    - path: USER/GUI/apps/app_monitor.c
                     - path: USER/GUI/apps/app_music.c
                     - path: USER/GUI/apps/app_settings.c
                     - path: USER/GUI/apps/app_files.c

@@ -36,13 +36,18 @@ void KeyTask(void *argument)
     (void)argument;
 
     key_event_t key_event;
-    TickType_t last_wake;
+    uint32_t bits;
 
     User_Tasks_WaitForHardwareReady();
 
-    last_wake = xTaskGetTickCount();
     for (;;)
     {
+        /* 以任务通知方式等待：可由 KeyTask_Notify 立即唤醒，或 10ms 扫描节拍超时。
+         * 注意：硬件上 PA0(SW) 与 PC0(KEY_LEFT) 共用 EXTI0 线，无法同时做边沿中断，
+         * 因此实体按键仍需 10ms 采样节拍；其余业务任务均由事件/通知驱动。 */
+        bits = 0U;
+        (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &bits, pdMS_TO_TICKS(10U));
+
         if (Key_Scan(&key_event))
         {
             log_printf("[KEY] id=%u evt=%u\r\n",
@@ -51,7 +56,5 @@ void KeyTask(void *argument)
 
             KeyTask_SendPowerEvent(&key_event);
         }
-
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10U));
     }
 }

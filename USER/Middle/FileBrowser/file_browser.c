@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "user_TasksInit.h"
+#include "user_StorageTask.h"
 
 #define FB_RESP_TIMEOUT_MS   1200U
 
@@ -41,6 +42,10 @@ static int fb_fetch_page(file_browser_t *fb, uint32_t page, fb_page_cache_t *out
     if (xQueueSend(storage_cmd_queue, &s_cmd, pdMS_TO_TICKS(200U)) != pdTRUE)
     {
         return -2;
+    }
+    if (StorageTaskHandle != NULL)
+    {
+        (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
     }
     if (xQueueReceive(storage_resp_queue, &s_resp, pdMS_TO_TICKS(FB_RESP_TIMEOUT_MS)) != pdTRUE)
     {
@@ -337,6 +342,10 @@ int FileBrowser_DeleteSelected(file_browser_t *fb)
     if (xQueueSend(storage_cmd_queue, &s_cmd, pdMS_TO_TICKS(200U)) != pdTRUE)
     {
         return -3;
+    }
+    if (StorageTaskHandle != NULL)
+    {
+        (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
     }
     if (xQueueReceive(storage_resp_queue, &s_resp, pdMS_TO_TICKS(FB_RESP_TIMEOUT_MS)) != pdTRUE)
     {

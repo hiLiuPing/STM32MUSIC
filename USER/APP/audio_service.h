@@ -31,5 +31,6 @@ typedef struct
 #define AUDIO_NOTIFY_RING      (1UL << 0)   /* StorageTask: 环形缓冲有新数据/EOF */
 #define AUDIO_NOTIFY_HALF0     (1UL << 1)   /* DMA ISR: 半区 0 播放完毕可填充 */
 #define AUDIO_NOTIFY_HALF1     (1UL << 2)   /* DMA ISR: 半区 1 播放完毕可填充 */
+#define AUDIO_NOTIFY_CMD       (1UL << 3)   /* 命令发送方: audio_cmd_queue 有新命令 */
 
 #endif /* __AUDIO_SERVICE_H__ */

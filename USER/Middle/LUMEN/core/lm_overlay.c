@@ -282,7 +282,10 @@ static float sheet_frac(const sheet_t *s, int32_t v)
     return s->d.hi > s->d.lo ? (float)(v - s->d.lo) / (float)(s->d.hi - s->d.lo) * 0.9f + 0.1f : 1.f;
 }
 
-static void sheet_fmt(char *b, int32_t v) { snprintf(b, 8, "%3d%%", (int)v); }
+static void sheet_fmt(const lm_sheet_desc_t *d, int32_t v, char *b, int n)
+{
+    snprintf(b, (size_t)n, "%3d%s", (int)v, d->unit ? d->unit : "%");
+}
 
 static void sheet_close(lm_overlay_t *o)
 {
@@ -307,7 +310,7 @@ static void sheet_key(lm_overlay_t *o, lm_event_t e)
         }
         s->d.value = nv;
         lm_spring_set(&s->fill, sheet_frac(s, nv));
-        char b[8]; sheet_fmt(b, nv);
+        char b[8]; sheet_fmt(&s->d, nv, b, (int)sizeof(b));
         lm_roll_set(&s->pct, b, d);
         if (s->d.on_change) s->d.on_change(o->ui, nv, s->d.ctx);
     } else if ((e.key == LM_KEY_OK || e.key == LM_KEY_BACK) && e.kind == LM_PRESS) {
@@ -335,17 +338,25 @@ static void sheet_render(lm_overlay_t *o, lm_gfx_t *g)
     lm_gfx_mode(g, LM_CLEAR); lm_rbox(g, x0 - 2, y - 2, w + 4, SH + 4, 12);
     lm_gfx_mode(g, LM_SET);   lm_rframe(g, x0, y, w, SH, 9);
     lm_dotted_hline(g, LM_W / 2.f - 8, y + 8, 17, 3);
-    /* sun glyph whose rays grow with the value */
+    /* left glyph reacts to the slider position */
     float sx = x0 + 30, sy = y + 36, v = s->fill.value;
-    lm_disc(g, sx, sy, 4.5f + 1.5f * v);
-    for (int i = 0; i < 8; i++) {
-        float a = (float)i * LM_PI / 4.f, r0 = 9.f, r1 = 9.f + 4.5f * lm_clamp01(v);
-        lm_line(g, sx + lm_sinf(a) * r0, sy - lm_cosf(a) * r0, sx + lm_sinf(a) * r1, sy - lm_cosf(a) * r1);
+    if (s->d.icon == LM_SHEET_ICON_CLOCK) {
+        lm_ring(g, sx, sy, 8.5f + 0.8f * v, 1.5f);
+        lm_line(g, sx, sy, sx, sy - 5.5f);
+        lm_line(g, sx, sy, sx + 4.5f, sy + 2.5f);
+    } else {
+        lm_disc(g, sx, sy, 4.5f + 1.5f * v);
+        for (int i = 0; i < 8; i++) {
+            float a = (float)i * LM_PI / 4.f, r0 = 9.f, r1 = 9.f + 4.5f * lm_clamp01(v);
+            lm_line(g, sx + lm_sinf(a) * r0, sy - lm_cosf(a) * r0, sx + lm_sinf(a) * r1, sy - lm_cosf(a) * r1);
+        }
     }
     lm_font(g, LM_FONT_UI);
     lm_text(g, x0 + 52, y + 24, s->d.title);
     lm_font(g, LM_FONT_MID);
-    int pw = lm_text_w(g, "100%");
+    char hb[8];
+    sheet_fmt(&s->d, s->d.hi, hb, (int)sizeof(hb));
+    int pw = lm_text_w(g, hb);
     lm_roll_draw(&s->pct, g, x0 + w - 24 - (float)pw, y + 20);
     float bx = x0 + 18 + s->shake.value, by = y + 58, bw = w - 36;
     lm_rframe(g, bx, by, bw, 14, 6);
@@ -378,7 +389,7 @@ void lm_sheet(lm_ui_t *ui, const lm_sheet_desc_t *d)
     lm_spring_set(&s->y, (float)(LM_H - SH));
     lm_spring_init(&s->fill, LM_MOTION_SNAPPY, sheet_frac(s, d->value), LM_W);
     lm_spring_init(&s->shake, LM_MOTION_WOBBLE, 0, 1.f);
-    char b[8]; sheet_fmt(b, d->value);
+    char b[8]; sheet_fmt(&s->d, d->value, b, (int)sizeof(b));
     lm_roll_init(&s->pct, LM_FONT_MID, b, 0.35f, 0.05f);
     lm_show(ui, &s->base);
 }

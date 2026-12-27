@@ -147,9 +147,9 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_LSI|RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE|RCC_OSCILLATORTYPE_LSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
-  RCC_OscInitStruct.LSIState = RCC_LSI_ON;
+  RCC_OscInitStruct.LSEState = RCC_LSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
   RCC_OscInitStruct.PLL.PLLM = 4;
@@ -216,6 +216,20 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 
 void vApplicationIdleHook(void)
 {
+}
+
+/* FreeRTOS tickless idle 钩子：WFI 期间暂停 HAL TIM6 的 1ms 时基中断，
+ * 退出 WFI 后恢复；休眠期间任务均阻塞，HAL_GetTick 冻结不影响任务时序。 */
+void App_LowPower_PreSleep(uint32_t *expected_idle_ticks)
+{
+    (void)expected_idle_ticks;
+    HAL_SuspendTick();
+}
+
+void App_LowPower_PostSleep(uint32_t expected_idle_ticks)
+{
+    (void)expected_idle_ticks;
+    HAL_ResumeTick();
 }
 /* USER CODE END 4 */
 

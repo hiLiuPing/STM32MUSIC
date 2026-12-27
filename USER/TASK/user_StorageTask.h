@@ -12,6 +12,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* StorageTask 任务通知位（xTaskNotify eSetBits / ulTaskNotifyWait）：
+ *   CMD  : 有模块向 storage_cmd_queue 投递了命令（发送方 xQueueSend 成功后置位）；
+ *   RING : AudioTask 消费了环形缓冲、腾出空间，可继续读文件填充。 */
+#define STORAGE_NOTIFY_CMD      (1UL << 0)
+#define STORAGE_NOTIFY_RING     (1UL << 1)
+
 void StorageTask(void *argument);
 
 /* 进入 U 盘模式前挂起 StorageTask（会停止当前播放流并关闭文件）。

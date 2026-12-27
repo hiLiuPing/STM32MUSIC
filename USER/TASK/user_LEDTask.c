@@ -26,13 +26,18 @@ void LEDTask(void *argument)
 
     for (;;)
     {
-        if (xQueueReceive(LED_cmd_queue, &cmd, 0) == pdPASS)
+        TickType_t wait = RGB_IsAnimating(&rgb) ? pdMS_TO_TICKS(10U) : portMAX_DELAY;
+        BaseType_t got = xQueueReceive(LED_cmd_queue, &cmd, wait);
+
+        if (got == pdPASS)
         {
             LED_CMD_OnEvent(cmd);
         }
 
-        LED_App_Update();
-
-        vTaskDelay(pdMS_TO_TICKS(10U));
+        /* 仅动态效果需要按动画节拍刷新；静态/熄灭时阻塞等待下一条灯效命令。 */
+        if ((got == pdPASS) || RGB_IsAnimating(&rgb))
+        {
+            LED_App_Update();
+        }
     }
 }

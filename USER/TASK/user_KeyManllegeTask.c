@@ -1,6 +1,7 @@
 /* Private includes -----------------------------------------------------------*/
 #include "user_TasksInit.h"
 #include "user_KeyManllegeTask.h"
+#include "user_UITask.h"
 #include "main.h"
 #include "key.h"
 #include "led_app.h"
@@ -9,12 +10,14 @@
 #include "queue.h"
 
 /*
- * 输入分发任务（参考 music_blu_ai / user_KeyManllegeTask.c）。
+ * 输入分发任务（参考 STM32L471_FAN_V2/user_KeyManllegeTask.c）。
  *
  * KeyTask 只负责采样并把 key_event_t 写入 Key_Power_queue；
- * 本任务从队列取出事件，统一翻译成 LED 灯效等业务动作。
- * 当前只启用 key / led / log，因此先用单击循环切换灯效验证整条链路，
- * 后续移植音乐与 UI 模块时，在这里按 key_event.type / id 补充分发分支。
+ * 本任务从队列取出事件，统一分发：
+ *   1. LED 业务事件（LED_cmd_queue）
+ *   2. UI 按键事件（ui_key_queue）-> UITask 读取后映射为 LUMEN 事件，
+ *      由 LUMEN 分发给当前页面/弹窗消费（等价于参考工程的
+ *      KeyManllegeTask -> EGUI_Key_queue -> EGUIHandlerTask -> 当前页面 key_consume）。
  */
 
 /* 单击时循环切换的灯效列表（bring-up 验证用）。 */
@@ -25,6 +28,52 @@ static const LED_EVT_t s_led_cycle[] = {
     LED_EVT_BREATH_GREEN,
     LED_EVT_RAINBOW,
 };
+
+/* 只把 LUMEN 需要的离散事件转发给 UI（DOWN/UP 由 Key_Scan 上报给内部处理即可）。 */
+static void KeyManager_SendToUI(const key_event_t *key_event)
+{
+    static uint32_t s_ui_key_drop_count = 0U;
+    key_event_t stale;
+
+    if ((ui_key_queue == NULL) || (key_event == NULL))
+    {
+        return;
+    }
+
+    if ((key_event->type != KEY_EVT_CLICK) &&
+        (key_event->type != KEY_EVT_LONG) &&
+        (key_event->type != KEY_EVT_REPEAT))
+    {
+        return;
+    }
+
+    if (xQueueSend(ui_key_queue, key_event, 0U) == pdPASS)
+    {
+        if (UITaskHandle != NULL)
+        {
+            (void)xTaskNotify(UITaskHandle, UI_NOTIFY_KEY, eSetBits);
+        }
+        return;
+    }
+
+    /* UI 队列满：丢弃最旧的一条，确保最新按键动作能送达当前页面。 */
+    (void)xQueueReceive(ui_key_queue, &stale, 0U);
+    if (xQueueSend(ui_key_queue, key_event, 0U) == pdPASS)
+    {
+        if (UITaskHandle != NULL)
+        {
+            (void)xTaskNotify(UITaskHandle, UI_NOTIFY_KEY, eSetBits);
+        }
+    }
+    else
+    {
+        s_ui_key_drop_count++;
+        if ((s_ui_key_drop_count & 0x07U) == 0U)
+        {
+            log_printf("[UIKeyQ] dropped=%lu\r\n", (unsigned long)s_ui_key_drop_count);
+        }
+    }
+}
 
 static void KeyMgr_SendLedEvent(LED_EVT_t evt)
 {
@@ -86,5 +135,8 @@ void KeyManllegeTask(void *argument)
         default:
             break;
         }
+
+        /* 转发给 UI 任务：由当前页面/弹窗决定是否消费。 */
+        KeyManager_SendToUI(&key_event);
     }
 }

@@ -22,7 +22,7 @@
 
 #define configUSE_PREEMPTION                    1
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION 1
-#define configUSE_TICKLESS_IDLE                 0
+#define configUSE_TICKLESS_IDLE                 1
 #define configCPU_CLOCK_HZ                      ( SystemCoreClock )
 #define configTICK_RATE_HZ                      ( ( TickType_t ) 1000 )
 #define configMAX_PRIORITIES                    32
@@ -76,6 +76,13 @@
 #define configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY 5
 #define configKERNEL_INTERRUPT_PRIORITY         ( configLIBRARY_LOWEST_INTERRUPT_PRIORITY << ( 8 - configPRIO_BITS ) )
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY    ( configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY << ( 8 - configPRIO_BITS ) )
+
+/* 低功耗：tickless idle 进入 WFI 前暂停 HAL 的 TIM6 1ms 时基中断，
+ * 退出休眠后恢复，避免 TIM6 每 1ms 把 CPU 从 WFI 唤醒。 */
+void App_LowPower_PreSleep(uint32_t *expected_idle_ticks);
+void App_LowPower_PostSleep(uint32_t expected_idle_ticks);
+#define configPRE_SLEEP_PROCESSING(x)   App_LowPower_PreSleep(&(x))
+#define configPOST_SLEEP_PROCESSING(x)  App_LowPower_PostSleep(x)
 
 /* Define to trap errors during development. */
 #define configASSERT( x ) if( ( x ) == 0 ) { taskDISABLE_INTERRUPTS(); for( ;; ); }

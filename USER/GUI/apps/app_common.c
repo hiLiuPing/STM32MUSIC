@@ -11,8 +11,7 @@ const int32_t app_defaults[S_COUNT] = {
     [LM_S_INVERT]     = 0,
     [LM_S_AUTOSLEEP]  = 30,
     [LM_S_MOTION]     = 100,
-    [LM_S_VIBRATE]    = 1,
-    [S_SOUND]         = 1,
+    [LM_S_VIBRATE]    = 0,
     [S_USB]           = 0,
     [S_PLAY_MODE]     = 0,
     [S_VOLUME]        = 20,
@@ -31,15 +30,6 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
     lm_draw_battery(g, x, y + 3, 0.72f);
     x -= 16;
     lm_draw_usb(g, x, y + 8, lm_setting(ui, S_USB) != 0);
-    if (!lm_setting(ui, S_SOUND)) {                   /* muted speaker */
-        x -= 16;
-        lm_box(g, x, y + 5, 3, 4);
-        lm_line(g, x + 3, y + 5, x + 6, y + 2);
-        lm_line(g, x + 3, y + 8, x + 6, y + 11);
-        lm_vline(g, x + 6, y + 2, 10);
-        lm_line(g, x + 9, y + 3, x + 13, y + 10);
-        lm_line(g, x + 9, y + 10, x + 13, y + 3);
-    }
 }
 
 /* 设置项 -> MusicManager 同步：设置菜单/弹窗修改后立即生效 */

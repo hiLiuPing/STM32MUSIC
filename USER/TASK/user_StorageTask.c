@@ -13,6 +13,7 @@
 #include "ff.h"
 
 #include "user_TasksInit.h"
+#include "user_UITask.h"
 #include "storage_service.h"
 #include "audio_service.h"
 #include "music_event.h"
@@ -58,7 +59,14 @@ static void post_event(uint8_t type, uint32_t session, uint32_t track_id,
     {
         snprintf(s_evt.title, sizeof(s_evt.title), "%s", title);
     }
-    (void)xQueueSend(music_evt_queue, &s_evt, pdMS_TO_TICKS(5U));
+    if (xQueueSend(music_evt_queue, &s_evt, pdMS_TO_TICKS(5U)) == pdTRUE)
+    {
+        /* 通知 UI 任务消费音乐事件并刷新（tickless 下不再周期轮询 music_evt_queue） */
+        if (UITaskHandle != NULL)
+        {
+            (void)xTaskNotify(UITaskHandle, UI_NOTIFY_MUSIC_EVT, eSetBits);
+        }
+    }
 }
 
 static void notify_audio(uint32_t mask)
@@ -81,8 +89,10 @@ static void send_audio_stop(uint32_t session, uint32_t track_id)
     ac.type = (uint8_t)AUDIO_CMD_STOP;
     ac.session = session;
     ac.track_id = track_id;
-    (void)xQueueSend(audio_cmd_queue, &ac, pdMS_TO_TICKS(5U));
-    notify_audio(AUDIO_NOTIFY_RING);
+    if (xQueueSend(audio_cmd_queue, &ac, pdMS_TO_TICKS(5U)) == pdTRUE)
+    {
+        notify_audio(AUDIO_NOTIFY_CMD);
+    }
 }
 
 static void send_resp(void)
@@ -488,6 +498,10 @@ int StorageTask_SuspendForUsb(uint32_t timeout_ms)
     {
         return -2;
     }
+    if (StorageTaskHandle != NULL)
+    {
+        (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
+    }
 
     total = pdMS_TO_TICKS(timeout_ms);
     start = xTaskGetTickCount();
@@ -521,7 +535,11 @@ void StorageTask_ResumeFromUsb(void)
     }
     memset(&s_api_cmd, 0, sizeof(s_api_cmd));
     s_api_cmd.type = (uint8_t)STORAGE_CMD_RESUME;
-    (void)xQueueSend(storage_cmd_queue, &s_api_cmd, pdMS_TO_TICKS(100U));
+    if (xQueueSend(storage_cmd_queue, &s_api_cmd, pdMS_TO_TICKS(100U)) == pdTRUE &&
+        StorageTaskHandle != NULL)
+    {
+        (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
+    }
 }
 
 /* ================================================================ 任务入口 */
@@ -554,29 +572,31 @@ void StorageTask(void *argument)
 
     for (;;)
     {
-        if (s_stream_open && !s_suspended)
+        uint32_t bits = 0U;
+
+        /* 优先级 1：流打开且环形缓冲有空位时连续读文件填充（每次填满为止） */
+        if (s_stream_open && !s_stream_eof && !s_suspended &&
+            AudioRing_Free() >= STORAGE_IO_CHUNK)
         {
-            /* 优先级 1：MP3 连续读取，尽量填满环形缓冲 */
             stream_refill();
+        }
 
-            /* 优先级 2：处理队列命令（非阻塞轮询） */
-            if (xQueueReceive(storage_cmd_queue, &s_cmd, 0U) == pdTRUE)
-            {
-                storage_process_cmd();
-                continue;
-            }
-
-            /* 缓冲满或已 EOF：等待 AudioTask 消费通知或 5ms 超时后继续检查命令 */
-            if (AudioRing_Free() < STORAGE_IO_CHUNK || s_stream_eof)
-            {
-                (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5U));
-            }
+        /* 优先级 2：处理队列里的全部待执行命令（Sender 已置 CMD 通知位） */
+        if (xQueueReceive(storage_cmd_queue, &s_cmd, 0U) == pdTRUE)
+        {
+            storage_process_cmd();
             continue;
         }
 
-        if (xQueueReceive(storage_cmd_queue, &s_cmd, portMAX_DELAY) == pdTRUE)
+        /* 若填充后仍有空位（例如被中断后恢复），立即继续填，不进入等待 */
+        if (s_stream_open && !s_stream_eof && !s_suspended &&
+            AudioRing_Free() >= STORAGE_IO_CHUNK)
         {
-            storage_process_cmd();
+            continue;
         }
+
+        /* 阻塞等待通知：CMD（新命令）或 RING（AudioTask 消费环形缓冲后腾出空间）。
+         * 流 EOF/未打开/已挂起时只等 CMD；无超时轮询。 */
+        (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &bits, portMAX_DELAY);
     }
 }
