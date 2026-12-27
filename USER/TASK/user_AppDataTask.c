@@ -23,12 +23,14 @@ void AppDataTask(void *argument)
 
     TickType_t last_wake_time;
     TickType_t last_1s_tick;
+    TickType_t last_mem_tick;
     const TickType_t one_second_ticks = pdMS_TO_TICKS(1000);
     TiltKey_t last_tilt = MSG_TILT_NONE;
 
     User_Tasks_WaitForHardwareReady();
     last_wake_time = xTaskGetTickCount();
     last_1s_tick = last_wake_time;
+    last_mem_tick = last_wake_time;
 
     log_printf("[AppData] started");
 
@@ -70,6 +72,23 @@ void AppDataTask(void *argument)
 
             AppData_LogEnvBattery();
             AppData_LogMotionTime();
+        }
+
+        /* 每 10s：打印堆剩余/历史最低值与各任务栈历史最低水位（单位：字，1 字=4 字节），
+         * 用于评估 RAM 余量，后续可据此收紧任务栈和 configTOTAL_HEAP_SIZE。 */
+        if ((TickType_t)(now - last_mem_tick) >= pdMS_TO_TICKS(10000))
+        {
+            last_mem_tick = now;
+            log_printf("[MEM] heap free=%lu min=%lu stk ui=%lu sto=%lu aud=%lu app=%lu key=%lu km=%lu led=%lu\r\n",
+                       (unsigned long)xPortGetFreeHeapSize(),
+                       (unsigned long)xPortGetMinimumEverFreeHeapSize(),
+                       (unsigned long)uxTaskGetStackHighWaterMark(UITaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(StorageTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(AudioTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(AppDataTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(KeyTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(KeyManllegeTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(LEDTaskHandle));
         }
 
         vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(30));

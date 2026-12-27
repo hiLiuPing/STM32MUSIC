@@ -100,5 +100,8 @@ HAL_Delay(10);
     }
 
     User_Tasks_SetHardwareReady();
+    /* 该任务随后自删除，先记录其栈历史最低水位（单位：字） */
+    log_printf("[MEM] hwinit stack_high_water=%lu words\r\n",
+               (unsigned long)uxTaskGetStackHighWaterMark(NULL));
     vTaskDelete(NULL);
 }

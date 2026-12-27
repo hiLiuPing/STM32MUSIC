@@ -192,7 +192,7 @@ static void start_track(uint32_t index)
     s_state.sample_rate = 0U;
     snprintf(s_state.title, sizeof(s_state.title), "Loading...");
 
-    log_printf("[MUSIC] start idx=%lu/%lu song=%lu s=%lu mode=%u\r\n",
+    audio_log_printf("[MUSIC] start idx=%lu/%lu song=%lu s=%lu mode=%u\r\n",
                (unsigned long)index, (unsigned long)total,
                (unsigned long)song_id, (unsigned long)s_session,
                (unsigned)s_mode);
@@ -388,7 +388,7 @@ void MusicMgr_Pause(void)
 {
     if (s_state.playing && !s_state.paused)
     {
-        log_printf("[MUSIC] pause s=%lu\r\n", (unsigned long)s_state.session_id);
+        audio_log_printf("[MUSIC] pause s=%lu\r\n", (unsigned long)s_state.session_id);
         send_audio_cmd((uint8_t)AUDIO_CMD_PAUSE, 0U, s_state.session_id, s_state.track_id);
         s_state.paused = true;
     }
@@ -398,7 +398,7 @@ void MusicMgr_Resume(void)
 {
     if (s_state.playing && s_state.paused)
     {
-        log_printf("[MUSIC] resume s=%lu\r\n", (unsigned long)s_state.session_id);
+        audio_log_printf("[MUSIC] resume s=%lu\r\n", (unsigned long)s_state.session_id);
         send_audio_cmd((uint8_t)AUDIO_CMD_RESUME, 0U, s_state.session_id, s_state.track_id);
         s_state.paused = false;
     }
@@ -411,7 +411,7 @@ void MusicMgr_Next(void)
 
     if (total == 0U || s_rebuilding)
     {
-        log_printf("[MUSIC] next ignored total=%lu reb=%u\r\n",
+        audio_log_printf("[MUSIC] next ignored total=%lu reb=%u\r\n",
                    (unsigned long)total, s_rebuilding ? 1U : 0U);
         return;
     }
@@ -437,7 +437,7 @@ void MusicMgr_Next(void)
             next = 0U;
         }
     }
-    log_printf("[MUSIC] next %lu->%lu\r\n",
+    audio_log_printf("[MUSIC] next %lu->%lu\r\n",
                (unsigned long)s_queue_index, (unsigned long)next);
     start_track(next);
 }
@@ -449,7 +449,7 @@ void MusicMgr_Prev(void)
 
     if (total == 0U || s_rebuilding)
     {
-        log_printf("[MUSIC] prev ignored total=%lu reb=%u\r\n",
+        audio_log_printf("[MUSIC] prev ignored total=%lu reb=%u\r\n",
                    (unsigned long)total, s_rebuilding ? 1U : 0U);
         return;
     }
@@ -466,7 +466,7 @@ void MusicMgr_Prev(void)
     {
         prev = s_queue_index - 1U;
     }
-    log_printf("[MUSIC] prev %lu->%lu\r\n",
+    audio_log_printf("[MUSIC] prev %lu->%lu\r\n",
                (unsigned long)s_queue_index, (unsigned long)prev);
     start_track(prev);
 }
@@ -486,7 +486,7 @@ void MusicMgr_Stop(void)
     s_state.buffering = false;
     s_state.position_ms = 0U;
 
-    log_printf("[MUSIC] stop s=%lu\r\n", (unsigned long)s_session);
+    audio_log_printf("[MUSIC] stop s=%lu\r\n", (unsigned long)s_session);
     send_audio_cmd((uint8_t)AUDIO_CMD_STOP, 0U, s_session, s_session);
     send_storage_cmd((uint8_t)STORAGE_CMD_STREAM_STOP, 0U, s_session, s_session);
 }
@@ -519,7 +519,7 @@ void MusicMgr_SetVolume(uint8_t volume)
     {
         volume = 100U;
     }
-    log_printf("[MUSIC] setvol %u->%u\r\n", (unsigned)s_volume, (unsigned)volume);
+    audio_log_printf("[MUSIC] setvol %u->%u\r\n", (unsigned)s_volume, (unsigned)volume);
     s_volume = volume;
     s_state.volume = volume;
     send_audio_cmd((uint8_t)AUDIO_CMD_SET_VOLUME, volume, s_state.session_id, s_state.track_id);

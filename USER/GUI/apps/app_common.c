@@ -46,7 +46,7 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
 {
     (void)ctx;
-    log_printf("[UI] setting id=%d %ld->%ld\r\n", id, (long)old_v, (long)new_v);
+    audio_log_printf("[UI] setting id=%d %ld->%ld\r\n", id, (long)old_v, (long)new_v);
     if (id == S_PLAY_MODE)
     {
         MusicMgr_SetMode((uint8_t)new_v);

@@ -125,7 +125,7 @@ static int ring_read_current(uint8_t *dst, int max_len)
         if ((uint32_t)(now_ms - s_last_ring_log_ms) >= 500U)
         {
             s_last_ring_log_ms = now_ms;
-            log_printf("[AUDIO] compressed ring underrun count=%lu used=%lu min=%lu\r\n",
+            audio_log_printf("[AUDIO] compressed ring underrun count=%lu used=%lu min=%lu\r\n",
                        (unsigned long)s_ring_underrun_count,
                        (unsigned long)used,
                        (unsigned long)s_ring_min_used);
@@ -228,7 +228,7 @@ static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
 
             if ((size_t)total_samples > (sizeof(s_stage) / sizeof(s_stage[0])))
             {
-                log_printf("[AUDIO] mp3 output too large samples=%d chans=%d\r\n",
+                audio_log_printf("[AUDIO] mp3 output too large samples=%d chans=%d\r\n",
                            total_samples, info.nChans);
                 continue;
             }
@@ -245,13 +245,13 @@ static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
 
             if (info.nChans != 1 && info.nChans != 2)
             {
-                log_printf("[AUDIO] unsupported channel count=%d\r\n", info.nChans);
+                audio_log_printf("[AUDIO] unsupported channel count=%d\r\n", info.nChans);
                 continue;
             }
 
             if (info.samprate != (int)s_last_logged_rate || info.nChans != s_last_logged_chans)
             {
-                log_printf("[AUDIO] mp3 frame rate=%d chans=%d outputSamps=%d bitrate=%d\r\n",
+                audio_log_printf("[AUDIO] mp3 frame rate=%d chans=%d outputSamps=%d bitrate=%d\r\n",
                            info.samprate, info.nChans, info.outputSamps, info.bitrate);
                 s_last_logged_rate = (uint32_t)info.samprate;
                 s_last_logged_chans = info.nChans;
@@ -273,7 +273,7 @@ static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
             {
                 if ((total_samples & 1) != 0)
                 {
-                    log_printf("[AUDIO] invalid stereo outputSamps=%d\r\n", total_samples);
+                    audio_log_printf("[AUDIO] invalid stereo outputSamps=%d\r\n", total_samples);
                     continue;
                 }
                 *out_samples_per_ch = total_samples / 2;
@@ -510,12 +510,12 @@ static void audio_update_mute(void)
     bool want_mute = !(s_state == AUDIO_STATE_PLAYING && !s_paused);
     int rc = DAC_App_SetMute(want_mute);
 
-    log_printf("[AUD] mute=%u st=%u pz=%u rc=%d\r\n",
+    audio_log_printf("[AUD] mute=%u st=%u pz=%u rc=%d\r\n",
                want_mute ? 1U : 0U, (unsigned)s_state,
                s_paused ? 1U : 0U, rc);
     if (rc != 0)
     {
-        log_printf("[AUDIO] dac mute=%u failed rc=%d ready=%u\r\n",
+        audio_log_printf("[AUDIO] dac mute=%u failed rc=%d ready=%u\r\n",
                    want_mute ? 1U : 0U, rc, DAC_App_IsReady() ? 1U : 0U);
     }
 }
@@ -529,7 +529,7 @@ static void audio_finish_track(bool is_error, int code)
     s_eof_seen = false;
     s_drain = 0U;
     audio_update_mute();
-    log_printf("[AUDIO] track finish s=%lu err=%d code=%d ring_min=%lu ring_und=%lu dma_err=%lu i2s_und=%lu\r\n",
+    audio_log_printf("[AUDIO] track finish s=%lu err=%d code=%d ring_min=%lu ring_und=%lu dma_err=%lu i2s_und=%lu\r\n",
                (unsigned long)s_session, is_error ? 1 : 0, code,
                (unsigned long)s_ring_min_used,
                (unsigned long)s_ring_underrun_count,
@@ -578,7 +578,7 @@ static void audio_start_new(const audio_cmd_t *cmd)
     /* 重置 Helix 解码器（静态缓冲模式下会清空全部状态） */
     s_decoder = MP3InitDecoder();
     audio_update_mute();        /* WAIT_START 状态保持静音，直到 DMA 真正启动 */
-    log_printf("[AUD] new s=%lu trk=%lu vol=%u ring_s=%lu\r\n",
+    audio_log_printf("[AUD] new s=%lu trk=%lu vol=%u ring_s=%lu\r\n",
                (unsigned long)s_session, (unsigned long)s_track_id,
                (unsigned)DAC_App_GetVolume(), (unsigned long)AudioRing_Session());
 }
@@ -624,7 +624,7 @@ static void audio_prefill_step(void)
             if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
             {
                 s_last_wait_log_ms = now_ms;
-                log_printf("[AUD] pre0 wait ring s=%lu ring_s=%lu\r\n",
+                audio_log_printf("[AUD] pre0 wait ring s=%lu ring_s=%lu\r\n",
                            (unsigned long)s_session,
                            (unsigned long)AudioRing_Session());
             }
@@ -636,7 +636,7 @@ static void audio_prefill_step(void)
             if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
             {
                 s_last_wait_log_ms = now_ms;
-                log_printf("[AUD] pre0 need data s=%lu ring=%lu\r\n",
+                audio_log_printf("[AUD] pre0 need data s=%lu ring=%lu\r\n",
                            (unsigned long)s_session,
                            (unsigned long)AudioRing_Used());
             }
@@ -644,22 +644,22 @@ static void audio_prefill_step(void)
         }
         if (rc != DEC_OK)
         {
-            log_printf("[AUD] pre0 fail rc=%d ring=%lu\r\n", rc,
+            audio_log_printf("[AUD] pre0 fail rc=%d ring=%lu\r\n", rc,
                        (unsigned long)AudioRing_Used());
             audio_finish_track(true, -40);
             return;
         }
         if (s_sample_rate == 0U)
         {
-            log_printf("[AUD] pre0 no rate rc=%d\r\n", rc);
+            audio_log_printf("[AUD] pre0 no rate rc=%d\r\n", rc);
             audio_finish_track(true, -41);
             return;
         }
-        log_printf("[AUD] pre0 ok rate=%lu peak=%lu\r\n",
+        audio_log_printf("[AUD] pre0 ok rate=%lu peak=%lu\r\n",
                    (unsigned long)s_sample_rate, (unsigned long)s_peak);
         if (AudioBsp_Config(s_sample_rate) != 0)
         {
-            log_printf("[AUD] cfg fail rate=%lu\r\n", (unsigned long)s_sample_rate);
+            audio_log_printf("[AUD] cfg fail rate=%lu\r\n", (unsigned long)s_sample_rate);
             audio_finish_track(true, -42);
             return;
         }
@@ -676,7 +676,7 @@ static void audio_prefill_step(void)
             if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
             {
                 s_last_wait_log_ms = now_ms;
-                log_printf("[AUD] pre1 need data s=%lu ring=%lu\r\n",
+                audio_log_printf("[AUD] pre1 need data s=%lu ring=%lu\r\n",
                            (unsigned long)s_session,
                            (unsigned long)AudioRing_Used());
             }
@@ -688,15 +688,15 @@ static void audio_prefill_step(void)
                    (size_t)AUDIO_BSP_HALFWORDS_PER_HALF * sizeof(uint16_t));
             s_eof_seen = true;
             s_drain = 1U;
-            log_printf("[AUD] pre1 eof s=%lu\r\n", (unsigned long)s_session);
+            audio_log_printf("[AUD] pre1 eof s=%lu\r\n", (unsigned long)s_session);
         }
         else if (rc != DEC_OK)
         {
-            log_printf("[AUD] pre1 fail rc=%d\r\n", rc);
+            audio_log_printf("[AUD] pre1 fail rc=%d\r\n", rc);
             audio_finish_track(true, -43);
             return;
         }
-        log_printf("[AUD] pre1 ok rc=%d peak=%lu\r\n", rc, (unsigned long)s_peak);
+        audio_log_printf("[AUD] pre1 ok rc=%d peak=%lu\r\n", rc, (unsigned long)s_peak);
         s_prefill = 2U;
     }
 #endif
@@ -713,7 +713,7 @@ static void audio_prefill_step(void)
         gain = ((uint32_t)vol * (uint32_t)vol * 32767UL) / 10000UL;
         if (AudioBsp_Start() != 0)
         {
-            log_printf("[AUD] start fail\r\n");
+            audio_log_printf("[AUD] start fail\r\n");
             audio_finish_track(true, -44);
             return;
         }
@@ -721,7 +721,7 @@ static void audio_prefill_step(void)
         s_free_mask = 0U;
         s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         audio_update_mute();    /* 先启动 I2S DMA 再解除静音（HPEN 拉高），避免启动瞬间杂音与静默错位 */
-        log_printf("[AUD] playing s=%lu rate=%lu vol=%u gain=%lu pk=%lu raw=%lu\r\n",
+        audio_log_printf("[AUD] playing s=%lu rate=%lu vol=%u gain=%lu pk=%lu raw=%lu\r\n",
                    (unsigned long)s_session, (unsigned long)s_sample_rate,
                    (unsigned)vol, (unsigned long)gain,
                    (unsigned long)s_peak, (unsigned long)s_raw_peak);
@@ -769,7 +769,7 @@ static void audio_refill_halves(void)
                 if ((uint32_t)(now_ms - s_last_wait_log_ms) >= 300U)
                 {
                     s_last_wait_log_ms = now_ms;
-                    log_printf("[AUD] refill wait s=%lu half=%u fm=%lu ring=%lu\r\n",
+                    audio_log_printf("[AUD] refill wait s=%lu half=%u fm=%lu ring=%lu\r\n",
                                (unsigned long)s_session, (unsigned)half,
                                (unsigned long)s_free_mask,
                                (unsigned long)AudioRing_Used());
@@ -782,13 +782,13 @@ static void audio_refill_halves(void)
                 s_free_mask &= ~bit;
                 s_eof_seen = true;
                 s_drain = 1U;
-                log_printf("[AUD] refill eof s=%lu half=%u\r\n",
+                audio_log_printf("[AUD] refill eof s=%lu half=%u\r\n",
                            (unsigned long)s_session, (unsigned)half);
                 break;
             }
             else
             {
-                log_printf("[AUD] decode error rc=%d half=%u\r\n", rc, (unsigned)half);
+                audio_log_printf("[AUD] decode error rc=%d half=%u\r\n", rc, (unsigned)half);
                 audio_finish_track(true, -45);
                 break;
             }
@@ -804,7 +804,7 @@ static bool handle_cmd(const audio_cmd_t *cmd)
     switch ((audio_cmd_type_t)cmd->type)
     {
     case AUDIO_CMD_START:
-        log_printf("[AUDIO] start session=%lu track=%lu cur=%lu st=%u pz=%u\r\n",
+        audio_log_printf("[AUDIO] start session=%lu track=%lu cur=%lu st=%u pz=%u\r\n",
                    (unsigned long)cmd->session, (unsigned long)cmd->track_id,
                    (unsigned long)s_session, (unsigned)s_state,
                    s_paused ? 1U : 0U);
@@ -815,11 +815,11 @@ static bool handle_cmd(const audio_cmd_t *cmd)
         /* 允许 MusicMgr_Stop 使用“递增后的新 session”，但忽略来自旧会话的滞后停止 */
         if (cmd->session != 0U && (int32_t)(cmd->session - s_session) < 0)
         {
-            log_printf("[AUDIO] ignore stale stop session=%lu cur=%lu\r\n",
+            audio_log_printf("[AUDIO] ignore stale stop session=%lu cur=%lu\r\n",
                        (unsigned long)cmd->session, (unsigned long)s_session);
             break;
         }
-        log_printf("[AUDIO] stop session=%lu cur=%lu st=%u\r\n",
+        audio_log_printf("[AUDIO] stop session=%lu cur=%lu st=%u\r\n",
                    (unsigned long)cmd->session, (unsigned long)s_session,
                    (unsigned)s_state);
         audio_stop();
@@ -828,7 +828,7 @@ static bool handle_cmd(const audio_cmd_t *cmd)
     case AUDIO_CMD_PAUSE:
         if (cmd->session != 0U && cmd->session != s_session)
         {
-            log_printf("[AUD] ignore stale pause s=%lu cur=%lu\r\n",
+            audio_log_printf("[AUD] ignore stale pause s=%lu cur=%lu\r\n",
                        (unsigned long)cmd->session, (unsigned long)s_session);
             break;
         }
@@ -837,7 +837,7 @@ static bool handle_cmd(const audio_cmd_t *cmd)
             if (!s_paused)
             {
                 s_paused = true;
-                log_printf("[AUDIO] pause session=%lu st=%u\r\n",
+                audio_log_printf("[AUDIO] pause session=%lu st=%u\r\n",
                            (unsigned long)s_session, (unsigned)s_state);
                 audio_update_mute();
             }
@@ -846,20 +846,20 @@ static bool handle_cmd(const audio_cmd_t *cmd)
     case AUDIO_CMD_RESUME:
         if (cmd->session != 0U && cmd->session != s_session)
         {
-            log_printf("[AUD] ignore stale resume s=%lu cur=%lu\r\n",
+            audio_log_printf("[AUD] ignore stale resume s=%lu cur=%lu\r\n",
                        (unsigned long)cmd->session, (unsigned long)s_session);
             break;
         }
         if (s_paused)
         {
             s_paused = false;
-            log_printf("[AUDIO] resume session=%lu state=%d\r\n",
+            audio_log_printf("[AUDIO] resume session=%lu state=%d\r\n",
                        (unsigned long)s_session, (int)s_state);
             audio_update_mute();
         }
         else
         {
-            log_printf("[AUD] resume ignored: not paused s=%lu\r\n",
+            audio_log_printf("[AUD] resume ignored: not paused s=%lu\r\n",
                        (unsigned long)s_session);
         }
         break;
@@ -867,7 +867,7 @@ static bool handle_cmd(const audio_cmd_t *cmd)
     {
         uint8_t v = (uint8_t)((cmd->arg32 > 100U) ? 100U : cmd->arg32);
         DAC_App_SetVolume(v);
-        log_printf("[AUDIO] volume=%u gain=%lu\r\n", (unsigned)v,
+        audio_log_printf("[AUDIO] volume=%u gain=%lu\r\n", (unsigned)v,
                    (unsigned long)(((uint32_t)v * (uint32_t)v * 32767UL) / 10000UL));
         break;
     }
@@ -909,21 +909,21 @@ void AudioTask(void *argument)
 
     if (AudioBsp_Init() != 0)
     {
-        log_printf("[AUDIO] i2s bsp init failed\r\n");
+        audio_log_printf("[AUDIO] i2s bsp init failed\r\n");
     }
     if (DAC_App_Init() != 0)
     {
-        log_printf("[AUDIO] dac app init failed (will retry)\r\n");
+        audio_log_printf("[AUDIO] dac app init failed (will retry)\r\n");
     }
     s_dac_retry_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     s_decoder = MP3InitDecoder();
     if (s_decoder == NULL)
     {
-        log_printf("[AUDIO] mp3 decoder init failed\r\n");
+        audio_log_printf("[AUDIO] mp3 decoder init failed\r\n");
     }
     else
     {
-        log_printf("[AUDIO] task start, decoder ready\r\n");
+        audio_log_printf("[AUDIO] task start, decoder ready\r\n");
     }
     DAC_App_LogPins();
     s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -963,7 +963,7 @@ void AudioTask(void *argument)
                 s_dac_retry_ms = now_ms;
                 if (DAC_App_Init() == 0)
                 {
-                    log_printf("[AUDIO] dac re-init ok, ready\r\n");
+                    audio_log_printf("[AUDIO] dac re-init ok, ready\r\n");
                     /* 重新初始化后按当前播放/暂停状态恢复静音与目标音量 */
                     DAC_App_SetVolume(DAC_App_GetVolume());
                     audio_update_mute();
@@ -1007,7 +1007,7 @@ void AudioTask(void *argument)
             if ((uint32_t)(now_ms - s_last_hb_ms) >= 1000U)
             {
                 s_last_hb_ms = now_ms;
-                log_printf("[AUD] hb s=%lu h=%lu/%lu ig=%lu pk=%lu raw=%lu r=%lu fm=%lu\r\n",
+                audio_log_printf("[AUD] hb s=%lu h=%lu/%lu ig=%lu pk=%lu raw=%lu r=%lu fm=%lu\r\n",
                            (unsigned long)s_session,
                            (unsigned long)AudioBsp_GetHalfIsrCount(),
                            (unsigned long)AudioBsp_GetFullIsrCount(),

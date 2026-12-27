@@ -9,7 +9,7 @@ static inline int16_t s16_min(int16_t a, int16_t b) { return (a < b) ? a : b; }
 static inline int16_t s16_max(int16_t a, int16_t b) { return (a > b) ? a : b; }
 
 
-static uint8_t s_display_buffer[ST7305_BUFFER_SIZE];
+static uint8_t s_display_buffer[ST7305_BUFFER_SIZE] __attribute__((section(".ccmram")));
 
 static bool s_hpm_mode = false;
 static bool s_lpm_mode = false;

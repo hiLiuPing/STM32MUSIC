@@ -31,13 +31,13 @@ static void dac_set_hpen(bool enable)
                       enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
     rd = (HAL_GPIO_ReadPin(HPEN_GPIO_Port, HPEN_Pin) == GPIO_PIN_SET) ? 1U : 0U;
     s_muted = !enable;
-    log_printf("[DAC] HPEN=%u rd=%u mute=%u\r\n",
+    audio_log_printf("[DAC] HPEN=%u rd=%u mute=%u\r\n",
                enable ? 1U : 0U, (unsigned)rd, s_muted ? 1U : 0U);
 }
 
 void DAC_App_LogPins(void)
 {
-    log_printf("[DAC] pins SYS=%u CHS=%u EN=%u RST=%u HP=%u\r\n",
+    audio_log_printf("[DAC] pins SYS=%u CHS=%u EN=%u RST=%u HP=%u\r\n",
                (unsigned)HAL_GPIO_ReadPin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin),
                (unsigned)HAL_GPIO_ReadPin(DAC_CHOOSE_GPIO_Port, DAC_CHOOSE_Pin),
                (unsigned)HAL_GPIO_ReadPin(DAC_EN_GPIO_Port, DAC_EN_Pin),
@@ -80,12 +80,12 @@ int DAC_App_SetMute(bool mute)
 {
     if (!s_pins_ready)
     {
-        log_printf("[DAC] setmute fail: pins not ready\r\n");
+        audio_log_printf("[DAC] setmute fail: pins not ready\r\n");
         return -1;
     }
     if (mute == s_muted)
     {
-        log_printf("[DAC] mute=%u unchanged\r\n", mute ? 1U : 0U);
+        audio_log_printf("[DAC] mute=%u unchanged\r\n", mute ? 1U : 0U);
         return 0;
     }
     dac_set_hpen(!mute);

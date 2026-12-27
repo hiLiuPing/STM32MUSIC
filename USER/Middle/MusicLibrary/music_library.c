@@ -25,13 +25,13 @@ static uint32_t s_song_count = 0U;
 static uint32_t s_folder_count = 0U;
 static uint32_t s_path_len = 0U;
 static uint32_t s_scan_depth = 0U;
-static char s_scan_path[ML_SCAN_MAX_DEPTH + 2U][ML_PATH_MAX];
+static char s_scan_path[ML_SCAN_MAX_DEPTH + 2U][ML_PATH_MAX] __attribute__((section(".ccmram")));
 static char s_read_buf[64];
 
 /* FatFs FIL/DIR/FILINFO 体积较大（FIL 约 550B，FILINFO 约 280B），且递归扫描时
  * 每层都要一份 DIR/FILINFO。这些对象仅在 StorageTask 中串行使用，改为静态存放，
  * 避免在任务栈上分配导致溢出。 */
-static DIR s_scan_dirs[ML_SCAN_MAX_DEPTH];
+static DIR s_scan_dirs[ML_SCAN_MAX_DEPTH] __attribute__((section(".ccmram")));
 static FILINFO s_scan_fno;
 static FIL s_db_file;
 

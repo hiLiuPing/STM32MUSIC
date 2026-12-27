@@ -62,7 +62,7 @@ static void dma_tx_error(DMA_HandleTypeDef *hdma)
 {
     (void)hdma;
     s_dma_error_count++;
-    log_printf("[AUDIO] dma tx error\r\n");
+    audio_log_printf("[AUDIO] dma tx error\r\n");
 }
 
 /* ================================================================ PLLI2S 配置 */
@@ -191,7 +191,7 @@ int AudioBsp_Init(void)
         s_hdma->Init.MemDataAlignment != DMA_MDATAALIGN_HALFWORD ||
         s_hdma->Init.Mode != DMA_CIRCULAR)
     {
-        log_printf("[AUDIO] dma config mismatch (need stream4/ch0/circular/halfword)\r\n");
+        audio_log_printf("[AUDIO] dma config mismatch (need stream4/ch0/circular/halfword)\r\n");
         return -2;
     }
     s_hdma->XferHalfCpltCallback = dma_tx_half_cplt;
@@ -206,7 +206,7 @@ int AudioBsp_Init(void)
     HAL_NVIC_EnableIRQ(DMA1_Stream4_IRQn);
 
     s_inited = true;
-    log_printf("[AUDIO] i2s bsp init ok (i2s2 32bit Philips, CPOL low, external XI, MCK off, dma halfword)\r\n");
+    audio_log_printf("[AUDIO] i2s bsp init ok (i2s2 32bit Philips, CPOL low, external XI, MCK off, dma halfword)\r\n");
     return 0;
 }
 
@@ -222,7 +222,7 @@ int AudioBsp_Config(uint32_t sample_rate_hz)
     }
     if (!bsp_is_supported_rate(sample_rate_hz))
     {
-        log_printf("[AUDIO] unsupported sample rate=%lu\r\n",
+        audio_log_printf("[AUDIO] unsupported sample rate=%lu\r\n",
                    (unsigned long)sample_rate_hz);
         return -1;
     }
@@ -239,7 +239,7 @@ int AudioBsp_Config(uint32_t sample_rate_hz)
     n = bsp_plli2s_n_for_rate(sample_rate_hz);
     if (bsp_set_plli2s(n, 2U) != 0)
     {
-        log_printf("[AUDIO] plli2s config failed\r\n");
+        audio_log_printf("[AUDIO] plli2s config failed\r\n");
         return -2;
     }
 
@@ -262,7 +262,7 @@ int AudioBsp_Config(uint32_t sample_rate_hz)
 
     if (HAL_I2S_Init(&hi2s2) != HAL_OK)
     {
-        log_printf("[AUDIO] i2s init failed rate=%lu\r\n", (unsigned long)sample_rate_hz);
+        audio_log_printf("[AUDIO] i2s init failed rate=%lu\r\n", (unsigned long)sample_rate_hz);
         return -3;
     }
 
@@ -277,11 +277,11 @@ int AudioBsp_Config(uint32_t sample_rate_hz)
             /* 32-bit Philips I2S has a 64-bit stereo frame when MCK is off. */
             fs = (uint32_t)((uint64_t)i2sclk / (64ULL * denom));
         }
-        log_printf("[I2S] cfg rate=%lu N=%lu div=%lu odd=%lu fs=%lu clk=%lu\r\n",
+        audio_log_printf("[I2S] cfg rate=%lu N=%lu div=%lu odd=%lu fs=%lu clk=%lu\r\n",
                    (unsigned long)sample_rate_hz, (unsigned long)n,
                    (unsigned long)div, (unsigned long)odd,
                    (unsigned long)fs, (unsigned long)i2sclk);
-        log_printf("[I2S] cfg regs cfgr=%08lX spr=%08lX cr2=%08lX sr=%08lX\r\n",
+        audio_log_printf("[I2S] cfg regs cfgr=%08lX spr=%08lX cr2=%08lX sr=%08lX\r\n",
                    (unsigned long)SPI2->I2SCFGR, (unsigned long)SPI2->I2SPR,
                    (unsigned long)SPI2->CR2, (unsigned long)SPI2->SR);
     }
@@ -311,7 +311,7 @@ int AudioBsp_Start(void)
         {
             /* 极端情况下（上次 Abort 超时）强制回到可启动状态，避免切歌后
              * Start 永久返回 HAL_BUSY 导致无声 */
-            log_printf("[AUDIO] dma state=%u force ready\r\n", (unsigned)s_hdma->State);
+            audio_log_printf("[AUDIO] dma state=%u force ready\r\n", (unsigned)s_hdma->State);
             CLEAR_BIT(s_hdma->Instance->CR, DMA_SxCR_EN);
             s_hdma->Lock = HAL_UNLOCKED;
             s_hdma->State = HAL_DMA_STATE_READY;
@@ -326,7 +326,7 @@ int AudioBsp_Start(void)
                          (uint32_t)&SPI2->DR,
                          (uint32_t)(AUDIO_BSP_HALFWORDS_PER_HALF * 2U)) != HAL_OK)
     {
-        log_printf("[AUDIO] dma start failed state=%u\r\n", (unsigned)s_hdma->State);
+        audio_log_printf("[AUDIO] dma start failed state=%u\r\n", (unsigned)s_hdma->State);
         return -2;
     }
 
@@ -335,12 +335,12 @@ int AudioBsp_Start(void)
     __HAL_I2S_ENABLE(&hi2s2);
 
     s_running = true;
-    log_printf("[I2S] start ndtr=%lu cr=%08lX cfgr=%08lX sr=%08lX\r\n",
+    audio_log_printf("[I2S] start ndtr=%lu cr=%08lX cfgr=%08lX sr=%08lX\r\n",
                (unsigned long)s_hdma->Instance->NDTR,
                (unsigned long)s_hdma->Instance->CR,
                (unsigned long)SPI2->I2SCFGR,
                (unsigned long)SPI2->SR);
-    log_printf("[I2S] start cr2=%08lX spr=%08lX m0ar=%08lX\r\n",
+    audio_log_printf("[I2S] start cr2=%08lX spr=%08lX m0ar=%08lX\r\n",
                (unsigned long)SPI2->CR2,
                (unsigned long)SPI2->I2SPR,
                (unsigned long)s_hdma->Instance->M0AR);
@@ -364,7 +364,7 @@ void AudioBsp_Stop(void)
     pre_state = (uint32_t)s_hdma->State;
     pre_ndtr = (uint32_t)s_hdma->Instance->NDTR;
     pre_cr = (uint32_t)s_hdma->Instance->CR;
-    log_printf("[I2S] stop pre st=%lu ndtr=%lu cr=%08lX sr=%08lX cfgr=%08lX\r\n",
+    audio_log_printf("[I2S] stop pre st=%lu ndtr=%lu cr=%08lX sr=%08lX cfgr=%08lX\r\n",
                (unsigned long)pre_state, (unsigned long)pre_ndtr,
                (unsigned long)pre_cr, (unsigned long)SPI2->SR,
                (unsigned long)SPI2->I2SCFGR);
@@ -382,7 +382,7 @@ void AudioBsp_Stop(void)
         s_hdma->State = HAL_DMA_STATE_READY;
     }
     __HAL_I2S_CLEAR_UDRFLAG(&hi2s2);
-    log_printf("[I2S] stop post st=%lu ndtr=%lu cr=%08lX cr2=%08lX abort=%d\r\n",
+    audio_log_printf("[I2S] stop post st=%lu ndtr=%lu cr=%08lX cr2=%08lX abort=%d\r\n",
                (unsigned long)s_hdma->State,
                (unsigned long)s_hdma->Instance->NDTR,
                (unsigned long)s_hdma->Instance->CR,
@@ -410,7 +410,7 @@ void AudioBsp_PollErrors(void)
     {
         s_underrun_count++;
         __HAL_I2S_CLEAR_UDRFLAG(&hi2s2);
-        log_printf("[AUDIO] i2s underrun count=%lu\r\n",
+        audio_log_printf("[AUDIO] i2s underrun count=%lu\r\n",
                    (unsigned long)s_underrun_count);
     }
 }

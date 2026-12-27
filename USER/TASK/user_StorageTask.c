@@ -100,7 +100,7 @@ static void stream_close(void)
     {
         (void)f_close(&s_stream_file);
         s_stream_open = false;
-        log_printf("[RING] close\r\n");
+        audio_log_printf("[RING] close\r\n");
     }
     s_stream_eof = true;
     AudioRing_SetEof(true);
@@ -127,7 +127,7 @@ static void stream_refill(void)
 
         if (fr != FR_OK)
         {
-            log_printf("[STORAGE] stream read failed fr=%d\r\n", (int)fr);
+            audio_log_printf("[STORAGE] stream read failed fr=%d\r\n", (int)fr);
             s_stream_eof = true;
             AudioRing_SetEof(true);
             notify_audio(AUDIO_NOTIFY_RING);
@@ -301,7 +301,7 @@ static void handle_stream_play(void)
 
     stream_close();
     AudioRing_Begin(session);
-    log_printf("[RING] begin s=%lu\r\n", (unsigned long)session);
+    audio_log_printf("[RING] begin s=%lu\r\n", (unsigned long)session);
     s_stream_session = session;
     s_stream_track = track_id;
 
@@ -348,8 +348,8 @@ static void handle_stream_play(void)
     slash = strrchr(path, '/');
     title = (slash != NULL) ? (slash + 1) : path;
     post_event((uint8_t)MUSIC_EVT_TRACK_LOADED, session, track_id, file_size, 0U, title);
-    log_printf("[STORAGE] stream open id=%lu size=%lu %s\r\n",
-               (unsigned long)s_cmd.arg32, (unsigned long)file_size, path);
+    audio_log_printf("[STORAGE] stream open id=%lu size=%lu %s\r\n",
+                     (unsigned long)s_cmd.arg32, (unsigned long)file_size, path);
 }
 
 /* ================================================================ 命令分发 */

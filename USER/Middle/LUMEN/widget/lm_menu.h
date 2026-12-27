@@ -72,9 +72,12 @@ struct lm_menu {
 
 extern const lm_page_ops_t lm_menu_ops;
 
+/* 菜单对象含运行时动画状态（row[]），体积较大且仅 UI 任务独占访问、不经 DMA，
+ * 统一放入 CCMRAM 以节省 SRAM1（DMA 缓冲所在区）。 */
 #define LM_MENU_DEFINE(name, title_, items_) \
-    lm_menu_t name = { { &lm_menu_ops, (title_), 0, 0 }, (items_), \
-                       (uint8_t)(sizeof(items_) / sizeof((items_)[0])) }
+    lm_menu_t name __attribute__((section(".ccmram"))) = \
+        { { &lm_menu_ops, (title_), 0, 0 }, (items_), \
+          (uint8_t)(sizeof(items_) / sizeof((items_)[0])) }
 
 /* focus rect of the selected row (dialogs pop out of it) */
 void lm_menu_focus(lm_menu_t *m, float r[4]);

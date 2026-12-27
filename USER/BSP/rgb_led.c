@@ -5,7 +5,7 @@
 
 /* ================= Gamma ================= */
 
-static uint16_t rgb_gamma_table[1001];
+static uint16_t rgb_gamma_table[1001] __attribute__((section(".ccmram")));
 
 static void RGB_Gamma_Init(void)
 {

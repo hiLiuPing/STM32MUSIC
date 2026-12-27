@@ -62,4 +62,20 @@ void log_putc(char ch);
 
 #endif
 
+/* -------------------
+ * 音频播放链路调试日志开关
+ * 0：关闭（默认，play/mute/dma/I2S/DAC/ring 等高频排查日志不输出）
+ * 1：打开（排查播放问题时改为 1）
+ * 关闭时保留 if (0) 分支，编译期消除，同时避免参数变量未使用告警。
+ * ------------------- */
+#ifndef LOG_AUDIO_ENABLE
+#define LOG_AUDIO_ENABLE    0
+#endif
+
+#if LOG_AUDIO_ENABLE
+#define audio_log_printf(fmt, ...) log_printf(fmt, ##__VA_ARGS__)
+#else
+#define audio_log_printf(fmt, ...) do { if (0) { log_printf(fmt, ##__VA_ARGS__); } } while (0)
+#endif
+
 #endif /* __LOG_H__ */
