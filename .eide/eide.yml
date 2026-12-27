@@ -238,20 +238,23 @@ virtualFolder:
                     - path: USER/Middle/LUMEN/third_party/u8g2/csrc/u8x8_u16toa.c
                     - path: USER/Middle/LUMEN/third_party/u8g2/csrc/u8x8_u8toa.c
                   folders: []
-                - name: LUMEN_APPS
+            - name: GUI
+              files: []
+              folders:
+                - name: GUI_APPS
                   files:
-                    - path: USER/Middle/LUMEN/apps/app_about.c
-                    - path: USER/Middle/LUMEN/apps/app_boot.c
-                    - path: USER/Middle/LUMEN/apps/app_clock.c
-                    - path: USER/Middle/LUMEN/apps/app_common.c
-                    - path: USER/Middle/LUMEN/apps/app_home.c
-                    - path: USER/Middle/LUMEN/apps/app_monitor.c
-                    - path: USER/Middle/LUMEN/apps/app_music.c
-                    - path: USER/Middle/LUMEN/apps/app_settings.c
+                    - path: USER/GUI/apps/app_about.c
+                    - path: USER/GUI/apps/app_boot.c
+                    - path: USER/GUI/apps/app_clock.c
+                    - path: USER/GUI/apps/app_common.c
+                    - path: USER/GUI/apps/app_home.c
+                    - path: USER/GUI/apps/app_monitor.c
+                    - path: USER/GUI/apps/app_music.c
+                    - path: USER/GUI/apps/app_settings.c
                   folders: []
-                - name: LUMEN_PORT
+                - name: GUI_PORT
                   files:
-                    - path: USER/Middle/LUMEN/port/lumen_port.c
+                    - path: USER/GUI/port/lumen_port.c
                   folders: []
     - name: Middlewares
       files: []
@@ -344,8 +347,8 @@ targets:
         - USER/Middle/LUMEN/widget
         - USER/Middle/LUMEN/fonts
         - USER/Middle/LUMEN/third_party/u8g2/csrc
-        - USER/Middle/LUMEN/apps
-        - USER/Middle/LUMEN/port
+        - USER/GUI/apps
+        - USER/GUI/port
         - FATFS/App
         - FATFS/Target
         - Middlewares/Third_Party/FatFs/src
