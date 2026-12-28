@@ -15,6 +15,9 @@
 #include "user_UITask.h"
 #include "user_StorageTask.h"
 #include "user_AudioTask.h"
+#include "user_MusicFFTTask.h"
+#include "user_MusicTask.h"
+#include "music_app.h"
 #include "storage_service.h"
 #include "audio_service.h"
 #include "music_event.h"
@@ -36,6 +39,8 @@ TaskHandle_t AppDataTaskHandle = NULL;
 TaskHandle_t UITaskHandle = NULL;
 TaskHandle_t StorageTaskHandle = NULL;
 TaskHandle_t AudioTaskHandle = NULL;
+TaskHandle_t MusicFFTTaskHandle = NULL;
+TaskHandle_t MusicTaskHandle = NULL;
 
 /* 消息队列 ----------------------------------------------------------------*/
 QueueHandle_t Key_Power_queue = NULL;
@@ -45,6 +50,7 @@ QueueHandle_t storage_cmd_queue = NULL;
 QueueHandle_t storage_resp_queue = NULL;
 QueueHandle_t audio_cmd_queue = NULL;
 QueueHandle_t music_evt_queue = NULL;
+QueueHandle_t music_cmd_queue = NULL;
 
 /* 硬件初始化完成标志 ------------------------------------------------------*/
 volatile uint8_t g_system_hw_ready = 0U;
@@ -97,6 +103,7 @@ void User_Tasks_Init(void)
     storage_resp_queue = xQueueCreate(1, sizeof(storage_resp_t));
     audio_cmd_queue = xQueueCreate(4, sizeof(audio_cmd_t));
     music_evt_queue = xQueueCreate(6, sizeof(music_event_t));
+    music_cmd_queue = xQueueCreate(5, sizeof(MusicCtrlCmd));
     User_Tasks_RequireHandle(Key_Power_queue);
     User_Tasks_RequireHandle(ui_key_queue);
     User_Tasks_RequireHandle(LED_cmd_queue);
@@ -104,6 +111,7 @@ void User_Tasks_Init(void)
     User_Tasks_RequireHandle(storage_resp_queue);
     User_Tasks_RequireHandle(audio_cmd_queue);
     User_Tasks_RequireHandle(music_evt_queue);
+    User_Tasks_RequireHandle(music_cmd_queue);
 
     /* 2. 创建任务（优先级、栈深参考 music_blu_ai） */
     User_Tasks_RequireStatus(xTaskCreate(HardwareInitTask,
@@ -163,4 +171,20 @@ void User_Tasks_Init(void)
                                          NULL,
                                          tskIDLE_PRIORITY + 5,
                                          &AudioTaskHandle));
+
+    /* 频谱任务：优先级 3，处理蓝牙 I2S3 RX DMA 半区数据并运行 FFT */
+    User_Tasks_RequireStatus(xTaskCreate(MusicFFTTask,
+                                         "MusicFFTTask",
+                                         512,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 3,
+                                         &MusicFFTTaskHandle));
+
+    /* 音乐控制任务：优先级 3，接收 music_cmd_queue 并模拟蓝牙按键/模块电源 */
+    User_Tasks_RequireStatus(xTaskCreate(MusicTask,
+                                         "MusicTask",
+                                         256,
+                                         NULL,
+                                         tskIDLE_PRIORITY + 3,
+                                         &MusicTaskHandle));
 }

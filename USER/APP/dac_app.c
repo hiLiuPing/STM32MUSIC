@@ -20,6 +20,7 @@
  */
 
 static bool s_pins_ready = false;
+static bool s_source_bt = false;
 static uint8_t s_volume = 20U;
 static bool s_muted = true;
 
@@ -54,8 +55,42 @@ int DAC_App_Init(void)
     HAL_GPIO_WritePin(DAC_RST_GPIO_Port, DAC_RST_Pin, GPIO_PIN_SET);
 
     /* 耳放先静音，等 I2S DMA 真正启动后由 AudioTask 拉高 HPEN */
+    s_source_bt = false;
     s_muted = true;
     dac_set_hpen(false);
+
+    s_pins_ready = true;
+    DAC_App_LogPins();
+    return 0;
+}
+
+/*
+ * 切换 DAC 输入通道：
+ *   bluetooth=false（内部 MP3 软解）：SYS_CTRL=0 关蓝牙、DAC_CHOOSE=0 选 MP3、
+ *       DAC_EN=0 输出开、DAC_RST=1，HPEN 先拉低静音，等 I2S DMA 启动后再解除。
+ *   bluetooth=true（外部蓝牙输入）：SYS_CTRL=1 打开蓝牙模块、DAC_CHOOSE=1 选蓝牙、
+ *       DAC_EN=0、DAC_RST=1，蓝牙信号经 DAC 直通耳放，HPEN 拉高出声。
+ */
+int DAC_App_SetSource(bool bluetooth)
+{
+    if (bluetooth)
+    {
+        HAL_GPIO_WritePin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(DAC_CHOOSE_GPIO_Port, DAC_CHOOSE_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(DAC_EN_GPIO_Port, DAC_EN_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(DAC_RST_GPIO_Port, DAC_RST_Pin, GPIO_PIN_SET);
+        s_source_bt = true;
+        dac_set_hpen(true);
+    }
+    else
+    {
+        HAL_GPIO_WritePin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(DAC_CHOOSE_GPIO_Port, DAC_CHOOSE_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(DAC_EN_GPIO_Port, DAC_EN_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(DAC_RST_GPIO_Port, DAC_RST_Pin, GPIO_PIN_SET);
+        s_source_bt = false;
+        dac_set_hpen(false);
+    }
 
     s_pins_ready = true;
     DAC_App_LogPins();
@@ -82,6 +117,12 @@ int DAC_App_SetMute(bool mute)
     {
         audio_log_printf("[DAC] setmute fail: pins not ready\r\n");
         return -1;
+    }
+    /* 蓝牙通道下耳放必须保持使能：AudioTask 处理停止/切歌时的静音请求直接忽略，
+     * 否则会把 HPEN 拉低导致蓝牙音乐无声。 */
+    if (s_source_bt)
+    {
+        return 0;
     }
     if (mute == s_muted)
     {

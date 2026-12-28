@@ -24,6 +24,11 @@ static void idle_reset(lm_ui_t *ui)
     if (ui->port.seconds) ui->idle_mark = ui->port.seconds(ui->port.ctx);
 }
 
+void lm_activity(lm_ui_t *ui)
+{
+    idle_reset(ui);
+}
+
 /* ======================================================================= init */
 void lm_ui_init(lm_ui_t *ui, const lm_port_t *port, const int32_t *defaults, int ndefaults)
 {
@@ -322,7 +327,8 @@ static void dispatch(lm_ui_t *ui, lm_event_t e)
 static void handle_key(lm_ui_t *ui, lm_event_t e)
 {
     idle_reset(ui);
-    if (ui->power == LM_PWR_OFF || ui->power == LM_PWR_TURNING_OFF) { lm_wake(ui); return; }
+    /* 息屏/亮屏过渡期间任意按键只负责唤醒屏幕，不再下发给页面/弹窗 */
+    if (ui->power != LM_PWR_ON) { lm_wake(ui); return; }
     if (ui->dimmed) {                        /* first key only wakes the panel */
         ui->dimmed = false;
         lm_spring_set(&ui->dim, 1.f);
@@ -385,14 +391,17 @@ static void update(lm_ui_t *ui, float dt, float real_dt)
             ui->idle += real_dt;
         }
         float lim = (float)lm_get(&ui->settings, LM_S_AUTOSLEEP);
-        if (lim > 0 && !ui->dimmed && ui->idle >= lm_maxf(lim - 5.f, lim * 0.6f)) {
-            ui->dimmed = true;
-            lm_spring_set(&ui->dim, 0.25f);
-        }
-        if (lim > 0 && ui->idle >= lim) {
-            ui->dimmed = false;
-            lm_spring_set(&ui->dim, 1.f);
-            lm_sleep(ui);
+        /* 模态弹窗/关机确认动画打开期间不自动息屏（由用户按键或动画流程主导） */
+        if (!lm_modal_open(ui)) {
+            if (lim > 0 && !ui->dimmed && ui->idle >= lm_maxf(lim - 5.f, lim * 0.6f)) {
+                ui->dimmed = true;
+                lm_spring_set(&ui->dim, 0.25f);
+            }
+            if (lim > 0 && ui->idle >= lim) {
+                ui->dimmed = false;
+                lm_spring_set(&ui->dim, 1.f);
+                lm_sleep(ui);
+            }
         }
     }
     if (ui->power == LM_PWR_OFF) return;           /* frozen while off */

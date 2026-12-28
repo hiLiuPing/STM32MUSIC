@@ -193,6 +193,7 @@ bool lm_modal_open(const lm_ui_t *ui);
 
 /* ---- services ---------------------------------------------------------- */
 void lm_haptic(lm_ui_t *ui);
+void lm_activity(lm_ui_t *ui);      /* 刷新自动息屏计时（外部事件唤醒时调用） */
 void lm_sleep(lm_ui_t *ui);
 void lm_wake(lm_ui_t *ui);
 void lm_now(const lm_ui_t *ui, lm_datetime_t *dt);

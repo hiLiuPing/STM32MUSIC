@@ -1,27 +1,432 @@
-/* Music player: real playback state (MusicManager) + vinyl / VU visuals. */
+/* Music player: real playback state (MusicManager) + vinyl / VU visuals.
+ * 长按中键（OK）弹出 Music 设置面板：音源切换（内部 MP3 软解 / 外部蓝牙输入）、
+ * MP3 音量（0~100，步进 5）、播放模式、播放全部、重建索引。 */
 #include <stdio.h>
 #include <string.h>
 
 #include "apps.h"
 #include "lm_fonts.h"
 #include "lm_math.h"
+#include "lm_menu.h"
+#include "lm_overlay.h"
 #include "lm_widgets.h"
 #include "music_manager.h"
+#include "music_fft_app.h"
+#include "audio_source_app.h"
+#include "log.h"
 
-#define NB 13
+enum { NB = MUSIC_FFT_BAR_COUNT };
 
+/* ================================================================ Music 设置面板 */
+#define MS_N            5
+#define MS_PX           28.f
+#define MS_PY           6.f
+#define MS_PW           328.f
+#define MS_PH           156.f
+#define MS_ROW_Y        31.f
+#define MS_ROW_H        22.f
+
+enum { MS_ROW_SOURCE = 0, MS_ROW_VOLUME, MS_ROW_MODE, MS_ROW_PLAYALL, MS_ROW_REBUILD };
+
+static const char *const MS_LABELS[MS_N] = {
+    "Source", "MP3 Volume", "Play mode", "Play all", "Rebuild index",
+};
+
+static const lm_option_t MS_MODE_OPTS[] = {
+    { PLAY_MODE_ORDER,      "ORDER" },
+    { PLAY_MODE_REPEAT_ONE, "REPEAT 1" },
+    { PLAY_MODE_REPEAT_ALL, "REPEAT ALL" },
+    { PLAY_MODE_SHUFFLE,    "SHUFFLE" },
+};
+
+typedef struct
+{
+    lm_overlay_t base;
+    int sel;
+    lm_spring_t open;      /* 0 关闭 -> 1 打开 */
+    lm_spring_t sel_y;     /* 选中行位置（行号） */
+    lm_spring_t press;
+    lm_spring_t sw;        /* 音源开关 */
+    lm_roll_t val[3];      /* 0=Source 1=Volume 2=Play mode */
+} ms_overlay_t;
+
+static ms_overlay_t s_ms;
+static bool s_ms_open;
+
+/* KeyManllegeTask 查询：Music 设置面板打开期间按键由面板消费，不做蓝牙控制分发。 */
+bool app_music_is_settings_open(void)
+{
+    return s_ms_open;
+}
+
+static const char *ms_mode_label(int32_t v)
+{
+    for (unsigned i = 0; i < sizeof(MS_MODE_OPTS) / sizeof(MS_MODE_OPTS[0]); i++)
+    {
+        if (MS_MODE_OPTS[i].value == v)
+        {
+            return MS_MODE_OPTS[i].label;
+        }
+    }
+    return "ORDER";
+}
+
+static void ms_value_text(lm_ui_t *ui, int row, char *out, int n)
+{
+    if (row == MS_ROW_SOURCE)
+    {
+        snprintf(out, (size_t)n, "%s", lm_setting(ui, S_AUDIO_SRC) ? "BT" : "MP3");
+    }
+    else if (row == MS_ROW_VOLUME)
+    {
+        snprintf(out, (size_t)n, "%d%%", (int)lm_setting(ui, S_VOLUME));
+    }
+    else if (row == MS_ROW_MODE)
+    {
+        snprintf(out, (size_t)n, "%s", ms_mode_label(lm_setting(ui, S_PLAY_MODE)));
+    }
+    else
+    {
+        out[0] = '\0';
+    }
+}
+
+static void ms_begin_close(void)
+{
+    if (!s_ms_open || s_ms.base.closing)
+    {
+        return;
+    }
+    s_ms.base.closing = true;
+    lm_spring_set(&s_ms.open, 0.f);
+}
+
+static void ms_on_volume(lm_ui_t *ui, int32_t v, void *ctx)
+{
+    (void)ctx;
+    lm_setting_set(ui, S_VOLUME, v);
+}
+
+static void ms_open_volume(ms_overlay_t *s)
+{
+    lm_ui_t *ui = s->base.ui;
+    int32_t v = lm_setting(ui, S_VOLUME);
+
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    v = ((v + 2) / 5) * 5;      /* 对齐到 5 的步进 */
+    if (v > 100) v = 100;
+
+    lm_sheet_desc_t d = { "MP3 Volume", v, 0, 100, 5, ms_on_volume, 0, "%", LM_SHEET_ICON_SUN };
+    lm_sheet(ui, &d);
+}
+
+static void ms_play_all(lm_ui_t *ui)
+{
+    if (AudioSource_IsBt())
+    {
+        lm_toast(ui, "Bluetooth input active", LM_ICON_INFO);
+        return;
+    }
+    if (!MusicMgr_IsLibraryValid() || (MusicMgr_GetLibrarySongCount() == 0U))
+    {
+        lm_toast(ui, "No music - rebuild index", LM_ICON_INFO);
+        return;
+    }
+    MusicMgr_PlayAll();
+    lm_toast(ui, "Playing all", LM_ICON_CHECK);
+    ms_begin_close();
+}
+
+static void ms_rebuild_done(lm_ui_t *ui, int choice, void *ctx)
+{
+    (void)ctx;
+    if (choice != 1)
+    {
+        return;
+    }
+    if (MusicMgr_RebuildLibrary() != 0)
+    {
+        lm_toast(ui, "Rebuild busy", LM_ICON_INFO);
+        return;
+    }
+    lm_toast(ui, "Rebuilding index", LM_ICON_INFO);
+}
+
+static void ms_open_rebuild(ms_overlay_t *s)
+{
+    lm_ui_t *ui = s->base.ui;
+
+    if (MusicMgr_IsRebuilding())
+    {
+        lm_toast(ui, "Rebuild in progress", LM_ICON_INFO);
+        return;
+    }
+    float ox = MS_PX + MS_PW * 0.5f;
+    float oy = MS_PY + MS_ROW_Y + (float)MS_ROW_REBUILD * MS_ROW_H + MS_ROW_H * 0.5f;
+    lm_dialog_desc_t d = { "Rebuild index", "Stop playback and scan SD?", { "Cancel", "Rebuild" }, 0, 1, 1.0f,
+                           "Rebuilding", ox, oy, ms_rebuild_done, 0 };
+    lm_dialog(ui, &d);
+}
+
+static void ms_activate(ms_overlay_t *s, int row)
+{
+    lm_ui_t *ui = s->base.ui;
+
+    switch (row)
+    {
+    case MS_ROW_SOURCE:
+        lm_setting_set(ui, S_AUDIO_SRC, lm_setting(ui, S_AUDIO_SRC) ? 0 : 1);
+        lm_haptic(ui);
+        lm_toast(ui, AudioSource_IsBt() ? "Bluetooth input" : "MP3 soft decode", LM_ICON_CHECK);
+        break;
+
+    case MS_ROW_VOLUME:
+        ms_open_volume(s);
+        break;
+
+    case MS_ROW_MODE:
+    {
+        int32_t v = lm_setting(ui, S_PLAY_MODE);
+        unsigned k = 0U;
+        const unsigned cnt = (unsigned)(sizeof(MS_MODE_OPTS) / sizeof(MS_MODE_OPTS[0]));
+        for (; k < cnt; k++)
+        {
+            if (MS_MODE_OPTS[k].value == v)
+            {
+                break;
+            }
+        }
+        lm_setting_set(ui, S_PLAY_MODE, MS_MODE_OPTS[(k + 1U) % cnt].value);
+        lm_haptic(ui);
+        break;
+    }
+
+    case MS_ROW_PLAYALL:
+        ms_play_all(ui);
+        break;
+
+    case MS_ROW_REBUILD:
+        ms_open_rebuild(s);
+        break;
+
+    default:
+        break;
+    }
+}
+
+static void ms_move(ms_overlay_t *s, int d)
+{
+    int n = s->sel + d;
+
+    if ((n < 0) || (n >= MS_N))
+    {
+        n = (n + MS_N) % MS_N;
+        lm_haptic(s->base.ui);
+    }
+    s->sel = n;
+    lm_spring_set(&s->sel_y, (float)n);
+}
+
+static void ms_key(lm_overlay_t *o, lm_event_t e)
+{
+    ms_overlay_t *s = (ms_overlay_t *)o;
+
+    if (o->closing)
+    {
+        return;
+    }
+    if (((e.key == LM_KEY_PREV) || (e.key == LM_KEY_NEXT)) && lm_ev_step(e))
+    {
+        ms_move(s, (e.key == LM_KEY_PREV) ? -1 : 1);
+        return;
+    }
+    if ((e.key == LM_KEY_OK) && (e.kind == LM_PRESS))
+    {
+        lm_spring_poke(&s->press, 1.f);
+        ms_activate(s, s->sel);
+        return;
+    }
+    if ((e.key == LM_KEY_BACK) && (e.kind == LM_PRESS))
+    {
+        ms_begin_close();
+        return;
+    }
+}
+
+static void ms_update(lm_overlay_t *o, float dt)
+{
+    ms_overlay_t *s = (ms_overlay_t *)o;
+    lm_ui_t *ui = o->ui;
+
+    lm_spring_update(&s->open, dt);
+    lm_spring_update(&s->sel_y, dt);
+    lm_spring_update(&s->press, dt);
+    lm_spring_set(&s->sw, lm_setting(ui, S_AUDIO_SRC) ? 1.f : 0.f);
+    lm_spring_update(&s->sw, dt);
+
+    for (int i = 0; i < 3; i++)
+    {
+        char b[16];
+        ms_value_text(ui, i, b, sizeof(b));
+        lm_roll_set(&s->val[i], b, 1);
+        lm_roll_update(&s->val[i], dt);
+    }
+
+    if (o->closing && (s->open.value <= 0.01f))
+    {
+        o->dead = true;
+        s_ms_open = false;
+    }
+}
+
+static void ms_render(lm_overlay_t *o, lm_gfx_t *g)
+{
+    ms_overlay_t *s = (ms_overlay_t *)o;
+    float open = lm_clamp01(s->open.value);
+    float yoff = (1.f - open) * 30.f;
+    float px = MS_PX;
+    float py = MS_PY + yoff;
+    float t = o->age;
+
+    /* 背景压暗（面板外露出的音乐页） */
+    lm_buf_fade(g->target, 1.f - 0.55f * open);
+
+    /* 卡片：先清外沿光晕，再黑框，再清内部形成白色圆角面板 */
+    lm_gfx_mode(g, LM_CLEAR);
+    lm_rbox(g, px - 2.f, py - 2.f, MS_PW + 4.f, MS_PH + 4.f, 14.f);
+    lm_gfx_mode(g, LM_SET);
+    lm_rbox(g, px, py, MS_PW, MS_PH, 12.f);
+    lm_gfx_mode(g, LM_CLEAR);
+    lm_rbox(g, px + 1.5f, py + 1.5f, MS_PW - 3.f, MS_PH - 3.f, 11.f);
+    lm_gfx_mode(g, LM_SET);
+
+    /* 标题：旋转小唱片 + MUSIC SETTINGS + 序号 */
+    {
+        float vx = px + 20.f, vy = py + 12.f;
+        lm_disc(g, vx, vy, 7.f);
+        lm_gfx_mode(g, LM_CLEAR);
+        lm_ring(g, vx, vy, 5.f, 1.f);
+        lm_arc(g, vx, vy, 3.2f, t * 2.2f, t * 2.2f + 1.1f, 1.5f);
+        lm_disc(g, vx, vy, 1.4f);
+        lm_gfx_mode(g, LM_SET);
+    }
+    lm_font(g, LM_FONT_UI);
+    lm_text(g, px + 34.f, py + 5.f, "MUSIC SETTINGS");
+    {
+        char cnt[8];
+        snprintf(cnt, sizeof(cnt), "%d/%d", s->sel + 1, MS_N);
+        lm_font(g, LM_FONT_TINY);
+        lm_text_right(g, px + MS_PW - 14.f, py + 8.f, cnt);
+    }
+    lm_dotted_hline(g, px + 12.f, py + 24.f, MS_PW - 24.f, 3);
+
+    /* 设置行（逐行错峰入场） */
+    for (int i = 0; i < MS_N; i++)
+    {
+        float e = lm_curve(LM_CURVE_DECEL, (t - 0.05f - (float)i * 0.035f) / 0.26f);
+        float dx = (1.f - e) * 16.f;
+        float ry = py + MS_ROW_Y + (float)i * MS_ROW_H;
+        float ind = 2.f * lm_clamp01(1.f - lm_absf(s->sel_y.value - (float)i));
+
+        lm_gfx_alpha(g, lm_clamp01(open * 1.6f) * lm_clamp01(e * 1.3f));
+        lm_gfx_off_push(g, dx, 0.f);
+
+        lm_font(g, LM_FONT_UI);
+        lm_text(g, px + 16.f + ind, ry + 3.f, MS_LABELS[i]);
+
+        if (i == MS_ROW_SOURCE)
+        {
+            lm_roll_draw(&s->val[0], g, px + MS_PW - 40.f - (float)lm_roll_width(&s->val[0], g), ry + 3.f);
+            lm_draw_toggle(g, px + MS_PW - 30.f, ry + (MS_ROW_H - 9.f) * 0.5f, s->sw.value, s->sw.vel);
+        }
+        else if (i == MS_ROW_VOLUME)
+        {
+            lm_roll_draw(&s->val[1], g, px + MS_PW - 16.f - (float)lm_roll_width(&s->val[1], g), ry + 3.f);
+        }
+        else if (i == MS_ROW_MODE)
+        {
+            lm_roll_draw(&s->val[2], g, px + MS_PW - 16.f - (float)lm_roll_width(&s->val[2], g), ry + 3.f);
+        }
+        else
+        {
+            lm_draw_chevron(g, px + MS_PW - 18.f, ry + MS_ROW_H * 0.5f, true, 4);
+        }
+
+        lm_gfx_off_pop(g);
+    }
+
+    /* 选中行 XOR 胶囊：在行内容之后绘制，反色文字与控件 */
+    lm_gfx_alpha(g, 1.f);
+    {
+        float pr = s->press.value;
+        float ry = py + MS_ROW_Y + s->sel_y.value * MS_ROW_H;
+        lm_gfx_mode(g, LM_XOR);
+        lm_rbox(g, px + 7.f + 2.f * pr, ry + 0.5f * pr, MS_PW - 14.f - 4.f * pr, MS_ROW_H - 2.f - pr, 7.f);
+        lm_gfx_mode(g, LM_SET);
+    }
+
+    /* 底部操作提示 */
+    lm_gfx_alpha(g, lm_clamp01(open * 1.6f) * 0.75f);
+    lm_font(g, LM_FONT_TINY);
+    lm_text_center(g, px + MS_PW * 0.5f, py + MS_PH - 14.f, "OK SELECT   BACK CLOSE");
+    lm_gfx_alpha(g, 1.f);
+}
+
+static const lm_overlay_ops_t MS_OPS = {
+    ms_key,
+    ms_update,
+    ms_render,
+    0,
+    0
+};
+
+static void music_settings_open(lm_ui_t *ui)
+{
+    if ((ui == NULL) || s_ms_open)
+    {
+        return;
+    }
+
+    memset(&s_ms, 0, sizeof(s_ms));
+    s_ms.base.ops = &MS_OPS;
+    s_ms.base.ui = ui;
+    s_ms.base.modal = true;
+    s_ms.base.closing = false;
+    s_ms.base.dead = false;
+    s_ms.base.age = 0.f;
+    s_ms.sel = 0;
+
+    lm_spring_init(&s_ms.open, LM_MOTION_CAROUSEL, 0.f, 1.f);
+    lm_spring_set(&s_ms.open, 1.f);
+    lm_spring_init(&s_ms.sel_y, LM_MOTION_SNAPPY, 0.f, MS_ROW_H);
+    lm_spring_init(&s_ms.press, LM_MOTION_PRESS, 0.f, 10.f);
+    lm_spring_init(&s_ms.sw, LM_MOTION_TOGGLE, lm_setting(ui, S_AUDIO_SRC) ? 1.f : 0.f, 6.f);
+
+    for (int i = 0; i < 3; i++)
+    {
+        char b[16];
+        ms_value_text(ui, i, b, sizeof(b));
+        lm_roll_init(&s_ms.val[i], LM_FONT_UI, b, 0.30f, 0.03f);
+    }
+
+    lm_show(ui, &s_ms.base);
+    s_ms_open = true;
+    log_printf("[MUSIC] settings open\r\n");
+}
+
+/* ================================================================ Music 页面 */
 typedef struct
 {
     lm_page_t base;
     MusicState_t st;
     char shown_title[MUSIC_TITLE_LEN];
     int dir;
-    float angle, tick, peaks[NB], peak_v[NB];
+    float angle, peaks[NB], peak_v[NB];
     lm_spring_t spin, morph, slide, flash[3], bars[NB];
     const lm_spring_t *probe_s;
     const char *probe_l;
     lm_marquee_t title;
-    lm_rng_t rng;
 } music_t;
 
 static const char *mode_text(uint8_t mode)
@@ -38,12 +443,26 @@ static const char *mode_text(uint8_t mode)
 
 static bool is_active(const music_t *m)
 {
+    /* 蓝牙外部音源激活时唱片持续旋转（内部软解已停止，由外部输入驱动） */
+    if (AudioSource_IsBt())
+    {
+        return true;
+    }
     return m->st.playing && !m->st.paused && !m->st.buffering;
 }
 
 static void sync_title(music_t *m)
 {
-    const char *t = (m->st.title[0] != '\0') ? m->st.title : "Music";
+    const char *t;
+
+    if (AudioSource_IsBt())
+    {
+        t = "Bluetooth Audio";
+    }
+    else
+    {
+        t = (m->st.title[0] != '\0') ? m->st.title : "Music";
+    }
     if (strncmp(m->shown_title, t, sizeof(m->shown_title)) != 0)
     {
         snprintf(m->shown_title, sizeof(m->shown_title), "%s", t);
@@ -56,7 +475,7 @@ static void enter(lm_page_t *p)
     music_t *m = (music_t *)p;
 
     m->dir = 1;
-    m->angle = m->tick = 0;
+    m->angle = 0;
     m->shown_title[0] = '\0';
     MusicMgr_GetState(&m->st);
     lm_marquee_init(&m->title, LM_FONT_UI, "Music", 224);
@@ -71,14 +490,49 @@ static void enter(lm_page_t *p)
         lm_spring_init(&m->bars[i], LM_MOTION_VU_ATTACK, 0, 16);
         m->peaks[i] = m->peak_v[i] = 0;
     }
-    m->rng.s = 7;
     m->probe_s = &m->morph;
     m->probe_l = "play/pause morph  toggle";
+}
+
+/* MP3 软解音量步进（与设置面板的 5% 步进一致） */
+#define MUSIC_VOLUME_STEP 5
+
+static void volume_step(lm_ui_t *ui, int delta)
+{
+    int32_t v = lm_setting(ui, S_VOLUME) + delta;
+
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    lm_setting_set(ui, S_VOLUME, v);
+    lm_haptic(ui);
+    {
+        char msg[20];
+        snprintf(msg, sizeof(msg), "Volume %d%%", (int)v);
+        lm_toast(ui, msg, LM_ICON_INFO);
+    }
 }
 
 static bool key(lm_page_t *p, lm_event_t e)
 {
     music_t *m = (music_t *)p;
+
+    /* 长按中键：弹出 Music 设置面板（音源/音量/播放模式/播放全部/重建索引） */
+    if ((e.key == LM_KEY_OK) && (e.kind == LM_LONG))
+    {
+        music_settings_open(p->ui);
+        return true;
+    }
+
+    /* 蓝牙外部音源：内部软解已停止，屏蔽播放/切歌按键（BACK 返回主页仍可用） */
+    if (AudioSource_IsBt())
+    {
+        if (((e.key == LM_KEY_OK) && (e.kind == LM_PRESS)) ||
+            (((e.key == LM_KEY_PREV) || (e.key == LM_KEY_NEXT)) && lm_ev_step(e)))
+        {
+            return true;
+        }
+        return false;
+    }
 
     if (e.key == LM_KEY_OK && e.kind == LM_PRESS)
     {
@@ -88,25 +542,39 @@ static bool key(lm_page_t *p, lm_event_t e)
         m->probe_l = "play/pause morph  toggle";
         return true;
     }
-    if ((e.key == LM_KEY_PREV || e.key == LM_KEY_NEXT) && lm_ev_step(e))
+    if (e.key == LM_KEY_PREV || e.key == LM_KEY_NEXT)
     {
-        int d = (e.key == LM_KEY_PREV) ? -1 : 1;
-        if (e.key == LM_KEY_PREV)
+        /* 长按上下键调 MP3 音量：一次长按只调一档，连发事件忽略，避免连续跳变 */
+        if (e.kind == LM_LONG)
         {
-            MusicMgr_Prev();
+            volume_step(p->ui, (e.key == LM_KEY_NEXT) ? MUSIC_VOLUME_STEP : -MUSIC_VOLUME_STEP);
+            return true;
         }
-        else
+        if (e.kind == LM_REPEAT)
         {
-            MusicMgr_Next();
+            return true;
         }
-        m->dir = d;
-        lm_spring_snap(&m->slide, 1.f);
-        lm_spring_set(&m->slide, 0.f);
-        lm_spring_kick(&m->spin, (float)d * 6.f);
-        lm_spring_poke(&m->flash[d < 0 ? 0 : 2], 1.f);
-        m->probe_s = &m->slide;
-        m->probe_l = "title slide  carousel";
-        return true;
+        if (e.kind == LM_PRESS)
+        {
+            int d = (e.key == LM_KEY_PREV) ? -1 : 1;
+
+            if (e.key == LM_KEY_PREV)
+            {
+                MusicMgr_Prev();
+            }
+            else
+            {
+                MusicMgr_Next();
+            }
+            m->dir = d;
+            lm_spring_snap(&m->slide, 1.f);
+            lm_spring_set(&m->slide, 0.f);
+            lm_spring_kick(&m->spin, (float)d * 6.f);
+            lm_spring_poke(&m->flash[d < 0 ? 0 : 2], 1.f);
+            m->probe_s = &m->slide;
+            m->probe_l = "title slide  carousel";
+            return true;
+        }
     }
     return false;
 }
@@ -115,6 +583,7 @@ static void update(lm_page_t *p, float dt)
 {
     music_t *m = (music_t *)p;
     bool active;
+    bool bt = AudioSource_IsBt();
 
     MusicMgr_GetState(&m->st);
     sync_title(m);
@@ -125,26 +594,35 @@ static void update(lm_page_t *p, float dt)
     m->angle += m->spin.value * dt * LM_TAU * 0.55f;
     if (m->angle > 1000.f) m->angle -= LM_TAU * 150.f;
 
-    lm_spring_set(&m->morph, (m->st.playing && !m->st.paused) ? 1.f : 0.f);
+    lm_spring_set(&m->morph, (bt || (m->st.playing && !m->st.paused)) ? 1.f : 0.f);
     lm_spring_update(&m->morph, dt);
     lm_spring_update(&m->slide, dt);
     lm_marquee_update(&m->title, dt);
     for (int i = 0; i < 3; i++) lm_spring_update(&m->flash[i], dt);
 
-    m->tick += dt;
-    if (m->tick > 0.09f)
+    /* 频谱柱：直接读取 FFT 结果（MP3 解码 PCM 或蓝牙 I2S3 输入），
+     * 无有效数据源时目标值归零，由弹簧平滑落回基线。
+     * 与参考工程一致：前 5 列（低频）按 2/3 衰减，突出中高频。 */
     {
-        m->tick = 0;
-        float beat = 0.5f + 0.5f * lm_sinf(p->age * LM_TAU * 2.1f);
+        uint8_t fb[MUSIC_FFT_BAR_COUNT];
+        bool fft_on = MusicFFT_IsActive();
+
+        if (fft_on)
+        {
+            MusicFFT_GetBars(fb);
+        }
         for (int i = 0; i < NB; i++)
         {
-            float v = 0;
-            if (active)
+            float v = 0.f;
+            if (fft_on)
             {
-                float shape = 0.9f - 0.45f * (float)i / NB + 0.15f * lm_sinf((float)i * 1.3f + p->age * 3);
-                v = lm_clampf(shape * (0.35f + 0.65f * lm_rng_f(&m->rng)) * (0.7f + 0.3f * beat), 0.05f, 1);
+                v = (float)fb[i] / (float)MUSIC_FFT_BAR_MAX;
+                if (i < 5)
+                {
+                    v *= 0.6667f;
+                }
             }
-            lm_spring_set(&m->bars[i], v);
+            lm_spring_set(&m->bars[i], lm_clampf(v, 0.f, 1.f));
         }
     }
     for (int i = 0; i < NB; i++)
@@ -217,6 +695,7 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     music_t *m = (music_t *)p;
     const MusicState_t *st = &m->st;
     const float cx = 74, cy = 70, r = 44;
+    bool bt = AudioSource_IsBt();
 
     disc(m, g, cx, cy, r);
     skip(g, cx - 32, 140, -1, m->flash[0].value);
@@ -231,11 +710,15 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     lm_gfx_off_pop(g);
     lm_gfx_clip_pop(g);
 
-    /* 状态行：播放模式/序号 或 缓冲/错误提示 */
+    /* 状态行：蓝牙输入 / 播放模式/序号 或 缓冲/错误提示 */
     lm_font(g, LM_FONT_TINY);
     {
         char line[40];
-        if (st->error)
+        if (bt)
+        {
+            snprintf(line, sizeof(line), "BLUETOOTH INPUT");
+        }
+        else if (st->error)
         {
             snprintf(line, sizeof(line), "PLAYBACK ERROR");
         }
@@ -258,17 +741,20 @@ static void render(lm_page_t *p, lm_gfx_t *g)
         lm_gfx_clip_pop(g);
     }
 
-    const float base = 122, bw = 17, maxh = 44;
+    const float base = 122, maxh = 44;
+    const float pitch = 7.f, bw = 5.f;
+    const float x0 = rx + ((LM_W - rx - 8.f) - (pitch * (float)NB - (pitch - bw))) * 0.5f;
     for (int i = 0; i < NB; i++)
     {
         int h = lm_roundi(lm_clampf(m->bars[i].value, 0, 1.1f) * maxh);
-        float x = rx + (float)i * bw;
-        if (h > 0) lm_box(g, x, base - (float)h, bw - 3, (float)h);
-        lm_hline(g, x, base - (float)lm_roundi(m->peaks[i] * maxh) - 3, bw - 3);
+        float x = x0 + (float)i * pitch;
+        if (h > 0) lm_box(g, x, base - (float)h, bw, (float)h);
+        lm_hline(g, x, base - (float)lm_roundi(m->peaks[i] * maxh) - 3, bw);
     }
 
     const float py = 140;
     lm_hline(g, rx, py + 2, LM_W - rx - 14);
+    if (!bt)
     {
         float ratio = 0.f;
         if (st->duration_ms > 0U)
@@ -283,18 +769,26 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     {
         char b[16];
         lm_font(g, LM_FONT_TINY);
-        fmt_time(st->position_ms, b, sizeof(b));
-        lm_text(g, rx, 150, b);
-        if (st->duration_ms > 0U)
+        if (bt)
         {
-            uint32_t rem = (st->duration_ms > st->position_ms) ? (st->duration_ms - st->position_ms) : 0U;
-            fmt_time(rem, b, sizeof(b));
+            lm_text(g, rx, 150, "EXTERNAL INPUT");
+            lm_text_right(g, LM_W - 12, 150, "BT");
         }
         else
         {
-            snprintf(b, sizeof(b), "--:--");
+            fmt_time(st->position_ms, b, sizeof(b));
+            lm_text(g, rx, 150, b);
+            if (st->duration_ms > 0U)
+            {
+                uint32_t rem = (st->duration_ms > st->position_ms) ? (st->duration_ms - st->position_ms) : 0U;
+                fmt_time(rem, b, sizeof(b));
+            }
+            else
+            {
+                snprintf(b, sizeof(b), "--:--");
+            }
+            lm_text_right(g, LM_W - 12, 150, b);
         }
-        lm_text_right(g, LM_W - 12, 150, b);
     }
 }
 

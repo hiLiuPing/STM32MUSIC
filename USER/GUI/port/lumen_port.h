@@ -26,6 +26,13 @@ int Lumen_PortInit(void);
 /* 返回 LUMEN 实例（未初始化时为 NULL）。 */
 lm_ui_t *Lumen_GetUi(void);
 
+/* 当前顶层是否为 Music 页面且设置面板未打开（蓝牙按键分发判定用）。 */
+bool Lumen_IsMusicControlActive(void);
+
+/* 屏幕是否处于点亮且未变暗状态；息屏/变暗/亮屏过渡期间按键只用于唤醒屏幕，
+ * 不做音乐控制或页面分发。 */
+bool Lumen_IsDisplayAwake(void);
+
 /*
  * 投递一个按键事件到 LUMEN：映射为 LM_KEY_* / LM_PRESS|LONG|REPEAT 后入队，
  * 由 LUMEN 按“弹窗 -> 全局手势 -> 当前页面”顺序消费。

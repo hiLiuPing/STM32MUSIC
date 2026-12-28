@@ -19,6 +19,7 @@
 #include "audio_ring_buffer.h"
 #include "audio_i2s_bsp.h"
 #include "dac_app.h"
+#include "music_fft_app.h"
 
 /* 输入缓冲：一帧最大 1441 字节（MPEG1 320kbps/32kHz），4KB 可同时容纳 2~3 帧，
  * 减少跨读边界的搬移与欠流。放 CCM（CPU 专用，不占 SRAM1，DMA 不访问）。 */
@@ -458,6 +459,12 @@ static int audio_fill_half(uint16_t *dst)
             avail = need;
         }
 
+        /* 解码后的 MP3 PCM 原样喂给 FFT（取左声道，不受软件音量增益影响） */
+        if (s_sample_rate > 0U)
+        {
+            MusicFFT_Mp3FeedS16(&s_stage[s_stage_pos * 2U], avail, s_sample_rate);
+        }
+
         for (i = 0U; i < avail; i++)
         {
             int16_t raw_l = s_stage[(s_stage_pos + i) * 2U];
@@ -531,6 +538,7 @@ static void audio_update_mute(void)
 static void audio_finish_track(bool is_error, int code)
 {
     AudioBsp_Stop();
+    MusicFFT_Mp3Stop();
     s_state = AUDIO_STATE_IDLE;
     s_free_mask = 0U;
     s_prefill = 0U;
@@ -556,6 +564,7 @@ static void audio_finish_track(bool is_error, int code)
 static void audio_start_new(const audio_cmd_t *cmd)
 {
     AudioBsp_Stop();
+    MusicFFT_Mp3Stop();
 
     s_session = cmd->session;
     s_track_id = cmd->track_id;
@@ -594,6 +603,7 @@ static void audio_start_new(const audio_cmd_t *cmd)
 static void audio_stop(void)
 {
     AudioBsp_Stop();
+    MusicFFT_Mp3Stop();
     s_state = AUDIO_STATE_IDLE;
     s_prefill = 0U;
     s_free_mask = 0U;
@@ -845,6 +855,7 @@ static bool handle_cmd(const audio_cmd_t *cmd)
             if (!s_paused)
             {
                 s_paused = true;
+                MusicFFT_Mp3Stop();
                 audio_log_printf("[AUDIO] pause session=%lu st=%u\r\n",
                            (unsigned long)s_session, (unsigned)s_state);
                 audio_update_mute();
@@ -920,9 +931,14 @@ void AudioTask(void *argument)
     {
         audio_log_printf("[AUDIO] i2s bsp init failed\r\n");
     }
-    if (DAC_App_Init() != 0)
+    /* DAC 已由 HardwareInitTask 完成初始化；仅未就绪时才重试，避免这里重新
+     * 切回 MP3 通道覆盖 UI 启动时恢复的蓝牙音源设置。 */
+    if (!DAC_App_IsReady())
     {
-        audio_log_printf("[AUDIO] dac app init failed (will retry)\r\n");
+        if (DAC_App_Init() != 0)
+        {
+            audio_log_printf("[AUDIO] dac app init failed (will retry)\r\n");
+        }
     }
     s_decoder = MP3InitDecoder();
     if (s_decoder == NULL)

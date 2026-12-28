@@ -49,6 +49,7 @@ virtualFolder:
                 - path: USER/BSP/fatfs_sync.c
                 - path: USER/BSP/audio_i2s_bsp.c
                 - path: USER/BSP/es9018k2m_reg.c
+                - path: USER/BSP/i2s3_rx_bsp.c
               folders: []
             - name: APP
               files:
@@ -61,6 +62,9 @@ virtualFolder:
                 - path: USER/APP/es9018k2m_app.c
                 - path: USER/APP/music_manager.c
                 - path: USER/APP/power_app.c
+                - path: USER/APP/audio_source_app.c
+                - path: USER/APP/music_app.c
+                - path: USER/APP/music_fft_app.c
               folders: []
             - name: USB_DEVICE
               files:
@@ -84,6 +88,8 @@ virtualFolder:
                 - path: USER/TASK/user_UITask.c
                 - path: USER/TASK/user_StorageTask.c
                 - path: USER/TASK/user_AudioTask.c
+                - path: USER/TASK/user_MusicFFTTask.c
+                - path: USER/TASK/user_MusicTask.c
               folders: []
             - name: FreeRTOS
               files:
@@ -277,6 +283,15 @@ virtualFolder:
                 - path: USER/Middle/Helix/real/subband.c
                 - path: USER/Middle/Helix/real/trigtabs.c
               folders: []
+            - name: CMSIS_DSP
+              files:
+                - path: USER/Middle/CMSIS-DSP/Source/CommonTables/arm_common_tables.c
+                - path: USER/Middle/CMSIS-DSP/Source/TransformFunctions/arm_bitreversal2.c
+                - path: USER/Middle/CMSIS-DSP/Source/TransformFunctions/arm_cfft_f32.c
+                - path: USER/Middle/CMSIS-DSP/Source/TransformFunctions/arm_cfft_radix8_f32.c
+                - path: USER/Middle/CMSIS-DSP/Source/TransformFunctions/arm_rfft_fast_f32.c
+                - path: USER/Middle/CMSIS-DSP/Source/TransformFunctions/arm_rfft_fast_init_f32.c
+              folders: []
             - name: GUI
               files: []
               folders:
@@ -287,6 +302,7 @@ virtualFolder:
                     - path: USER/GUI/apps/app_home.c
                     - path: USER/GUI/apps/app_music.c
                     - path: USER/GUI/apps/app_settings.c
+                    - path: USER/GUI/apps/app_shutdown.c
                     - path: USER/GUI/apps/app_files.c
                     - path: USER/GUI/apps/gui_icons.c
                   folders: []
@@ -367,6 +383,11 @@ targets:
       defineList:
         - USE_HAL_DRIVER
         - STM32F407xx
+        - ARM_DSP_CONFIG_TABLES
+        - ARM_FFT_ALLOW_TABLES
+        - ARM_TABLE_TWIDDLECOEF_F32_128
+        - ARM_TABLE_BITREVIDX_FLT_128
+        - ARM_TABLE_TWIDDLECOEF_RFFT_F32_256
       incList:
         - Core/Inc
         - Drivers/STM32F4xx_HAL_Driver/Inc
@@ -391,6 +412,9 @@ targets:
         - USER/Middle/Helix
         - USER/Middle/Helix/pub
         - USER/Middle/Helix/real
+        - USER/Middle/CMSIS-DSP
+        - USER/Middle/CMSIS-DSP/Include
+        - USER/Middle/CMSIS-DSP/PrivateInclude
         - USER/GUI/apps
         - USER/GUI/port
         - USER/Middle/FatFs

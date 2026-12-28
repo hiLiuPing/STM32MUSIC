@@ -14,6 +14,7 @@
 #include "sd_nand_app.h"
 #include "usb_msc_app.h"
 #include "dac_app.h"
+#include "music_fft_app.h"
 
 static void Hardware_LogDacPowerPins(void)
 {
@@ -98,6 +99,9 @@ HAL_Delay(10);
     {
         log_printf("[INIT] dac app ok\r\n");
     }
+
+    /* FFT 频谱：初始化 256 点实数 FFT 与 Hann 窗（纯内存，不访问外设） */
+    MusicFFT_Init();
 
     User_Tasks_SetHardwareReady();
     /* 该任务随后自删除，先记录其栈历史最低水位（单位：字） */

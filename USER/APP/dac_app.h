@@ -11,9 +11,10 @@
 #include <stdbool.h>
 
 int DAC_App_Init(void);                        /* 选择 MP3 软解通道并设置 HPEN/DAC 引脚电平 */
+int DAC_App_SetSource(bool bluetooth);         /* 切换音源通道：false=MP3 软解(静音)，true=蓝牙(出声) */
 void DAC_App_SetVolume(uint8_t volume);        /* 0~100，软件数字增益，解码时即时生效 */
 uint8_t DAC_App_GetVolume(void);
-int DAC_App_SetMute(bool mute);                /* HPEN：true=静音(拉低)，0 成功；负值=引脚未就绪 */
+int DAC_App_SetMute(bool mute);                /* HPEN：true=静音(拉低)，0 成功；负值=引脚未就绪；蓝牙通道下忽略静音请求 */
 void DAC_App_LogPins(void);                    /* 打印 SYS_CTRL/DAC_CHOOSE/DAC_EN/DAC_RST/HPEN 实际电平 */
 void DAC_App_Process(void);                    /* 保留接口，当前为空实现 */
 bool DAC_App_IsReady(void);

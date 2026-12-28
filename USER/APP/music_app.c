@@ -4,11 +4,22 @@
 
 #include "log.h"
 #include "music_fft_app.h"
+#include "power_app.h"
+#include "user_MusicTask.h"
+
+/* 蓝牙模块音量键靠长按触发；单次长按只需略超过模块长按门限，
+ * 按住过久模块会连续升/降音量，导致一次长按音量跳变过快。 */
+#define MUSIC_VOLUME_HOLD_MS 1200U
+
 Music_Ble_State_t g_music_ble_state = {0};
 
 /*
  * 音乐控制抽象层。
  * 这一层把“抽象命令”翻译成实体按键 GPIO 脉冲，方便替换真正的蓝牙音箱模块。
+ * 本工程（F407）的蓝牙模块电源/音频通道由 SYS_CTRL / DAC_CHOOSE 控制：
+ *   - 音源切换到蓝牙由 audio_source_app.c 调用 DAC_App_SetSource(true) 完成；
+ *   - DOWN/UP/PLAY (PE2/PE5/PE3) 为模拟蓝牙模块按键输入（高脉冲有效）。
+ * 注意：Music_* 动作含按键脉冲延时，只能由 MusicTask 在任务上下文调用。
  */
 
 extern QueueHandle_t music_cmd_queue;
@@ -29,6 +40,14 @@ const KeyGpioTypeDef key_gpio[KEY_NUM] = {
 void music_send_cmd(MusicCtrlCmd cmd)
 {
     MusicCtrlCmd stale_cmd;
+
+    /* 音量命令执行时会产生约 1.2s 的模拟长按脉冲；若上一次音量脉冲还没结束
+     * 又来了新的音量命令，直接丢弃，避免队列堆积后连续调节导致音量跳变。 */
+    if (((cmd == CMD_VOL_UP) || (cmd == CMD_VOL_DOWN)) && (MusicTask_IsBusy() != 0U))
+    {
+        log_printf("[MusicCmdQ] drop busy vol cmd=%d\r\n", (int)cmd);
+        return;
+    }
 
     if (music_cmd_queue != NULL)
     {
@@ -142,31 +161,28 @@ void Music_ClearPair(void)
 }
 
 /**
- * @brief  打开蓝牙音箱模块电源
+ * @brief  打开蓝牙模块电源
+ * @note   本工程蓝牙模块由 SYS_CTRL 控制；音频通道切换仍由 AudioSource_Set()
+ *         统一处理（DAC_App_SetSource）。
  */
 void Music_PowerOn(void)
 {
     log_printf("Music_PowerOn\r\n");
-
-    HAL_GPIO_WritePin(AD_PWER_EN_GPIO_Port, AD_PWER_EN_Pin, GPIO_PIN_SET);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    HAL_GPIO_WritePin(BULU_PWR_EN_GPIO_Port, BULU_PWR_EN_Pin, GPIO_PIN_SET);
-    g_music_ble_state.music_ble_power = 1;
+    HAL_GPIO_WritePin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin, GPIO_PIN_SET);
+    g_music_ble_state.music_ble_power = 1U;
 }
 
 /**
- * @brief  关闭蓝牙音箱模块电源
+ * @brief  关闭蓝牙模块电源
  */
 void Music_PowerOff(void)
 {
     log_printf("Music_PowerOff\r\n");
-    MusicFFT_Stop();
+    MusicFFT_BtStop();
     g_music_ble_state.music_played = 0U;
     g_music_ble_state.ble_connected = 0U;
-    HAL_GPIO_WritePin(BULU_PWR_EN_GPIO_Port, BULU_PWR_EN_Pin, GPIO_PIN_RESET);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    HAL_GPIO_WritePin(AD_PWER_EN_GPIO_Port, AD_PWER_EN_Pin, GPIO_PIN_RESET);
-    g_music_ble_state.music_ble_power = 0;
+    HAL_GPIO_WritePin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin, GPIO_PIN_RESET);
+    g_music_ble_state.music_ble_power = 0U;
 }
 
 /**
@@ -175,7 +191,7 @@ void Music_PowerOff(void)
 void Music_VolumeUp(void)
 {
     log_printf("Music_VolumeUp\r\n");
-    SimKey_LongPress(KEY1, 2000);
+    SimKey_LongPress(KEY1, MUSIC_VOLUME_HOLD_MS);
 }
 
 /**
@@ -184,7 +200,7 @@ void Music_VolumeUp(void)
 void Music_VolumeDown(void)
 {
     log_printf("Music_VolumeDown\r\n");
-    SimKey_LongPress(KEY2, 2000);
+    SimKey_LongPress(KEY2, MUSIC_VOLUME_HOLD_MS);
 }
 
 /**
@@ -193,5 +209,5 @@ void Music_VolumeDown(void)
 void System_PowerOff(void)
 {
     log_printf("System_PowerOff\r\n");
-    HAL_GPIO_WritePin(ARM_RST_GPIO_Port, ARM_RST_Pin, GPIO_PIN_SET);
+    Power_App_Off();
 }

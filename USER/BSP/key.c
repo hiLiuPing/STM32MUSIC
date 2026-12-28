@@ -35,6 +35,7 @@ typedef struct {
     uint8_t       stable_pressed;   // 稳定按下状态
     uint32_t      debounce_tick;    // 消抖计时
     uint8_t       long_reported;    // 长按事件是否上报
+    uint8_t       pending_up;       // 短按 CLICK 返回后下一拍补发 UP
     uint32_t      press_tick;       // 按下时刻
     uint32_t      last_repeat_tick; // 上次连发时刻
 } key_slot_t;
@@ -74,6 +75,7 @@ bool Key_RegisterGPIO(key_id_t id, GPIO_TypeDef* port, uint16_t pin, uint8_t act
     k->stable_pressed = 0;
     k->debounce_tick = key_get_tick();
     k->long_reported = 0;
+    k->pending_up = 0;
     k->press_tick = 0;
     k->last_repeat_tick = 0;
     return true;
@@ -144,6 +146,17 @@ bool Key_Scan(key_event_t* out_evt)
     if(!out_evt) return false;
     uint32_t now = key_get_tick();
 
+    /* 短按在释放当拍返回 CLICK，本拍补发 UP，通知上层按键已松开 */
+    for(uint8_t i=0; i<KEY_ID_MAX; ++i){
+        key_slot_t* k = &g_key.slot[i];
+        if(k->registered && k->pending_up){
+            k->pending_up = 0;
+            out_evt->id = (key_id_t)i;
+            out_evt->type = KEY_EVT_UP;
+            return true;
+        }
+    }
+
     /* 采样原始状态 */
     uint32_t new_raw_mask = 0;
     for(uint8_t i=0; i<KEY_ID_MAX; ++i){
@@ -178,6 +191,7 @@ bool Key_Scan(key_event_t* out_evt)
                 k->press_tick = now;
                 k->last_repeat_tick = now;
                 k->long_reported = 0;
+                k->pending_up = 0;
                 if(g_key.mode & KEY_MODE_REPORT_DOWN_UP){
                     out_evt->id = (key_id_t)i;
                     out_evt->type = KEY_EVT_DOWN;
@@ -195,12 +209,16 @@ bool Key_Scan(key_event_t* out_evt)
                 if((g_key.mode & KEY_MODE_CLICK_ON_RELEASE) && !k->long_reported){
                     out_evt->id = (key_id_t)i;
                     out_evt->type = KEY_EVT_CLICK;
-                    /* 复位长按标记 */
+                    /* 复位长按标记，下一拍补发 UP 供松开检测 */
                     k->long_reported = 0;
+                    k->pending_up = 1;
                     return true;
                 }
-                /* 复位长按标记 */
+                /* 长按后松开：上报 UP 作为释放事件（关机确认取消等） */
                 k->long_reported = 0;
+                out_evt->id = (key_id_t)i;
+                out_evt->type = KEY_EVT_UP;
+                return true;
             }
         }
     }

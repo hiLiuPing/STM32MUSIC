@@ -30,7 +30,7 @@
 #include "lm_config.h"
 
 typedef enum { LM_KEY_PREV, LM_KEY_NEXT, LM_KEY_OK, LM_KEY_BACK, LM_KEY_COUNT } lm_key_t;
-typedef enum { LM_PRESS, LM_LONG, LM_REPEAT } lm_kind_t;
+typedef enum { LM_PRESS, LM_LONG, LM_REPEAT, LM_RELEASE } lm_kind_t;
 
 #define LM_KEYBIT(k) (1u << (k))
 

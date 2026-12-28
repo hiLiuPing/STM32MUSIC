@@ -1,4 +1,4 @@
-/* Settings tree: declarative menus + dialogs/sheets for auto sleep, music and USB storage. */
+/* Settings tree: declarative menus + dialogs/sheets for auto sleep, display and USB storage. */
 #include <stdio.h>
 
 #include "apps.h"
@@ -9,74 +9,41 @@
 #include "music_manager.h"
 #include "user_StorageTask.h"
 
-/* ---- auto sleep sheet ------------------------------------------------ */
+/* ---- auto sleep sheet（0~600s，步进 30s，0 = 不息屏）----------------- */
 static void on_autosleep(lm_ui_t *ui, int32_t v, void *ctx) { (void)ctx; lm_setting_set(ui, LM_S_AUTOSLEEP, v); }
 
 static void open_autosleep(lm_menu_t *m, int i)
 {
     (void)i;
     int32_t v = lm_setting(m->base.ui, LM_S_AUTOSLEEP);
-    if (v < 10) v = 10;
-    if (v > 200) v = 200;
-    lm_sheet_desc_t d = { "Auto sleep", v, 10, 200, 10, on_autosleep, 0, "s", LM_SHEET_ICON_CLOCK };
+    if (v < 0) v = 0;
+    if (v > 600) v = 600;
+    if (v > 0) v = ((v + 29) / 30) * 30;   /* 对齐到 30s 步进 */
+    if (v > 600) v = 600;
+    lm_sheet_desc_t d = { "Auto sleep", v, 0, 600, 30, on_autosleep, 0, "s", LM_SHEET_ICON_CLOCK };
     lm_sheet(m->base.ui, &d);
 }
 
 static void fmt_autosleep(lm_ui_t *ui, char *out, int n)
 {
-    snprintf(out, (size_t)n, "%ds", (int)lm_setting(ui, LM_S_AUTOSLEEP));
-}
+    int32_t v = lm_setting(ui, LM_S_AUTOSLEEP);
 
-/* ---- volume sheet ---------------------------------------------------- */
-static void on_volume(lm_ui_t *ui, int32_t v, void *ctx) { (void)ctx; lm_setting_set(ui, S_VOLUME, v); }
-
-static void open_volume(lm_menu_t *m, int i)
-{
-    (void)i;
-    lm_sheet_desc_t d = { "Volume", lm_setting(m->base.ui, S_VOLUME), 0, 100, 10, on_volume, 0, "%", LM_SHEET_ICON_SUN };
-    lm_sheet(m->base.ui, &d);
-}
-
-static void fmt_volume(lm_ui_t *ui, char *out, int n)
-{
-    snprintf(out, (size_t)n, "%d%%", (int)lm_setting(ui, S_VOLUME));
-}
-
-/* ---- music actions --------------------------------------------------- */
-static void play_all(lm_menu_t *m, int i)
-{
-    (void)i;
-    if (MusicMgr_IsLibraryValid() == false || MusicMgr_GetLibrarySongCount() == 0U) {
-        lm_toast(m->base.ui, "No music - rebuild index", LM_ICON_INFO);
-        return;
+    if (v <= 0)
+    {
+        snprintf(out, (size_t)n, "OFF");
     }
-    MusicMgr_PlayAll();
-    lm_toast(m->base.ui, "Playing all", LM_ICON_CHECK);
-}
-
-static void rebuild_done(lm_ui_t *ui, int choice, void *ctx)
-{
-    (void)ctx;
-    if (choice != 1) return;
-    if (MusicMgr_RebuildLibrary() != 0) {
-        lm_toast(ui, "Rebuild busy", LM_ICON_INFO);
-        return;
+    else if (v < 60)
+    {
+        snprintf(out, (size_t)n, "%lds", (long)v);
     }
-    lm_toast(ui, "Rebuilding index", LM_ICON_INFO);
-}
-
-static void open_rebuild(lm_menu_t *m, int i)
-{
-    (void)i;
-    if (MusicMgr_IsRebuilding()) {
-        lm_toast(m->base.ui, "Rebuild in progress", LM_ICON_INFO);
-        return;
+    else if ((v % 60) == 0)
+    {
+        snprintf(out, (size_t)n, "%ldm", (long)(v / 60));
     }
-    float r[4];
-    lm_menu_focus(m, r);
-    lm_dialog_desc_t d = { "Rebuild index", "Stop playback and scan SD?", { "Cancel", "Rebuild" }, 0, 1, 1.0f,
-                           "Rebuilding", r[0] + r[2] / 2, r[1] + r[3] / 2, rebuild_done, 0 };
-    lm_dialog(m->base.ui, &d);
+    else
+    {
+        snprintf(out, (size_t)n, "%ldm%02lds", (long)(v / 60), (long)(v % 60));
+    }
 }
 
 /* ---- power off dialog -------------------------------------------------- */
@@ -130,12 +97,6 @@ static void usb_storage_done(lm_ui_t *ui, int32_t on)
 
 /* ---- tables (const: live in flash) ---------------------------------- */
 static const lm_option_t MOTION_OPTS[] = { {100, "Normal"}, {50, "Slow"}, {150, "Fast"} };
-static const lm_option_t MODE_OPTS[] = {
-    { PLAY_MODE_ORDER,      "Order" },
-    { PLAY_MODE_REPEAT_ONE, "Repeat 1" },
-    { PLAY_MODE_REPEAT_ALL, "Repeat all" },
-    { PLAY_MODE_SHUFFLE,    "Shuffle" },
-};
 
 static const lm_menu_item_t DISPLAY_ITEMS[] = {
     LM_ITEM_TOGGLE("Invert", LM_S_INVERT),
@@ -143,18 +104,10 @@ static const lm_menu_item_t DISPLAY_ITEMS[] = {
 };
 static LM_MENU_DEFINE(s_display, "Display", DISPLAY_ITEMS);
 
-static const lm_menu_item_t MUSIC_ITEMS[] = {
-    LM_ITEM_OPTION("Play mode", S_PLAY_MODE, MODE_OPTS),
-    LM_ITEM_SHEET("Volume", open_volume, fmt_volume),
-    LM_ITEM_ACTION("Play all", play_all),
-    LM_ITEM_ACTION("Rebuild index", open_rebuild),
-};
-static LM_MENU_DEFINE(s_music, "Music", MUSIC_ITEMS);
-
+/* Music 相关设置（音源/音量/播放模式/播放全部/重建索引）已移至 Music 页面长按 OK 弹出。 */
 static const lm_menu_item_t SETTINGS_ITEMS[] = {
     LM_ITEM_SHEET("Auto sleep", open_autosleep, fmt_autosleep),
     LM_ITEM_TOGGLE_ASYNC("USB storage", S_USB, 1100, usb_storage_done),
-    LM_ITEM_SUBMENU("Music", &s_music.base),
     LM_ITEM_SUBMENU("Display", &s_display.base),
     LM_ITEM_ACTION("Power off", open_power_off),
 };

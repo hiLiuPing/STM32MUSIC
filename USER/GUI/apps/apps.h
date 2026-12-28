@@ -8,7 +8,7 @@
 #include "lm_ui.h"
 
 /* app-level settings extend the framework ids */
-enum { S_USB = LM_S_USER, S_PLAY_MODE, S_VOLUME, S_COUNT };
+enum { S_USB = LM_S_USER, S_PLAY_MODE, S_VOLUME, S_AUDIO_SRC, S_COUNT };
 extern const int32_t app_defaults[S_COUNT];
 
 /* page factories (each page is a static singleton) */
@@ -17,6 +17,9 @@ lm_page_t *app_home(bool intro);
 lm_page_t *app_music(void);
 lm_page_t *app_files(void);
 lm_page_t *app_settings(void);
+
+/* Music 页面设置面板是否打开：打开时按键由面板消费 */
+bool app_music_is_settings_open(void);
 
 void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y);
 

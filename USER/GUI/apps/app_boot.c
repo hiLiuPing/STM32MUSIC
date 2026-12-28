@@ -5,13 +5,13 @@
  *   0.00 ~ 0.55  满屏黑场快速抖动溶解（开机闪光）
  *   0.18 ~ 0.80  黑胶唱片弹性放大入场并持续旋转（沟槽 + 旋转反光弧）
  *   0.50 ~ ...   唱片外圈声波涟漪，唱针落下时扩散冲击波
- *   0.55 ~ 1.30  "LUMEN" 字母自下而上逐字弹出
+ *   0.55 ~ 1.30  "HIFI" 字母自下而上逐字弹出
  *   0.80 ~ 1.20  右侧均衡器条逐条生长，随后随节拍律动 + 峰值保持线
  *   1.00 ~ 1.50  三线扫出下划线；1.20 ~ 1.80 副标题打字机
  *   1.62 ~ 2.02  字标斜向高光扫过
  *   1.68 ~ 2.30  唱臂从停靠位摆向唱片外圈
  *   2.30         唱针落下：涟漪冲击波 + 均衡器幅度瞬间拉满
- *   3.10         淡出切到主页（任意键可跳过）
+ *   3.10         淡出直接进入 Music 页面（任意键可跳过）
  */
 #include <string.h>
 
@@ -37,7 +37,7 @@
 #define BAR_BASE    152.f
 #define BAR_MAXH    40.f
 
-static const char WORD[] = "LUMEN";
+static const char WORD[] = "HIFI";
 static const char SUB[]  = "HI-FI MUSIC PLAYER";
 
 typedef struct { lm_page_t base; bool handed; } boot_t;
@@ -47,7 +47,10 @@ static void hand_off(lm_page_t *p)
     boot_t *b = (boot_t *)p;
     if (b->handed) return;
     b->handed = true;
-    lm_replace(p->ui, app_home(true), LM_TR_FADE);
+    /* 根页面置为主页（不播放主页入场动画），再把 Music 压栈进入：
+     * 这样开机直接停在 Music，按 BACK 又能回到主页。 */
+    lm_replace(p->ui, app_home(false), LM_TR_NONE);
+    lm_push(p->ui, app_music(), LM_TR_FADE);
 }
 
 static void enter(lm_page_t *p) { ((boot_t *)p)->handed = false; }
@@ -225,9 +228,10 @@ static void render(lm_page_t *p, lm_gfx_t *g)
 
     lm_font(g, LM_FONT_LOGO);
     int fh = lm_font_h(g);
-    int widths[5];
+    enum { WORD_N = (int)(sizeof(WORD) - 1) };
+    int widths[WORD_N];
     int total = 0;
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < WORD_N; i++)
     {
         widths[i] = lm_char_w(g, WORD[i]);
         total += widths[i];
@@ -238,7 +242,7 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     float x = x0;
 
     lm_gfx_clip_push(g, PANEL_X + 2.f, base_y - 6.f, LM_W - PANEL_X - 4.f, (float)fh + 10.f);
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < WORD_N; i++)
     {
         float q = lm_clamp01((t - 0.55f - 0.06f * (float)i) / 0.46f);
         if (q > 0.f)

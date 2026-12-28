@@ -6,6 +6,9 @@
 #include "key.h"
 #include "led_app.h"
 #include "log.h"
+#include "audio_source_app.h"
+#include "music_app.h"
+#include "lumen_port.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 
@@ -42,7 +45,13 @@ static void KeyManager_SendToUI(const key_event_t *key_event)
 
     if ((key_event->type != KEY_EVT_CLICK) &&
         (key_event->type != KEY_EVT_LONG) &&
-        (key_event->type != KEY_EVT_REPEAT))
+        (key_event->type != KEY_EVT_REPEAT) &&
+        (key_event->type != KEY_EVT_UP))
+    {
+        return;
+    }
+    /* 仅返回键需要把松开事件送给 UI（长按关机确认中途松手取消） */
+    if ((key_event->type == KEY_EVT_UP) && (key_event->id != KEY_ID_B))
     {
         return;
     }
@@ -97,6 +106,70 @@ static void KeyMgr_SendLedEvent(LED_EVT_t evt)
     }
 }
 
+/*
+ * 蓝牙音源且当前停在 Music 页面（设置面板未打开）时的按键分发：
+ *   短按 OK    -> 播放/暂停（CMD_PLAY_STOP）
+ *   短按 LEFT  -> 上一曲（CMD_PREV）
+ *   短按 RIGHT -> 下一曲（CMD_NEXT）
+ *   长按 LEFT  -> 音量-（CMD_VOL_DOWN）
+ *   长按 RIGHT -> 音量+（CMD_VOL_UP）
+ * 长按 OK 仍交给 UI 打开 Music 设置面板（切换音源/MP3 音量等）。
+ * 返回 true 表示事件已由蓝牙音乐控制消费，不再转发给 UI。
+ */
+static bool KeyMgr_HandleBtMusicKey(const key_event_t *evt)
+{
+    if ((evt == NULL) || !AudioSource_IsBt() || !Lumen_IsMusicControlActive())
+    {
+        return false;
+    }
+
+    switch (evt->id)
+    {
+    case KEY_ID_OK:
+        if (evt->type == KEY_EVT_CLICK)
+        {
+            music_send_cmd(CMD_PLAY_STOP);
+            log_printf("[KEYMGR] BT play/pause\r\n");
+            return true;
+        }
+        /* 长按 OK 产生的连发事件丢弃；LONG 本身不接管，继续转发给 UI 打开设置面板 */
+        return (evt->type == KEY_EVT_REPEAT);
+
+    case KEY_ID_LEFT:
+        if (evt->type == KEY_EVT_CLICK)
+        {
+            music_send_cmd(CMD_PREV);
+            log_printf("[KEYMGR] BT prev\r\n");
+            return true;
+        }
+        if (evt->type == KEY_EVT_LONG)
+        {
+            music_send_cmd(CMD_VOL_DOWN);
+            log_printf("[KEYMGR] BT vol-\r\n");
+            return true;
+        }
+        return (evt->type == KEY_EVT_REPEAT);
+
+    case KEY_ID_RIGHT:
+        if (evt->type == KEY_EVT_CLICK)
+        {
+            music_send_cmd(CMD_NEXT);
+            log_printf("[KEYMGR] BT next\r\n");
+            return true;
+        }
+        if (evt->type == KEY_EVT_LONG)
+        {
+            music_send_cmd(CMD_VOL_UP);
+            log_printf("[KEYMGR] BT vol+\r\n");
+            return true;
+        }
+        return (evt->type == KEY_EVT_REPEAT);
+
+    default:
+        return false;
+    }
+}
+
 void KeyManllegeTask(void *argument)
 {
     (void)argument;
@@ -109,6 +182,20 @@ void KeyManllegeTask(void *argument)
     for (;;)
     {
         if (xQueueReceive(Key_Power_queue, &key_event, portMAX_DELAY) != pdPASS)
+        {
+            continue;
+        }
+
+        /* 息屏/变暗/亮屏过渡期间：任意按键先用于点亮屏幕，本次事件只送 UI
+         * 由 LUMEN 消费为唤醒，不触发蓝牙音乐控制或 LED 等业务分发。 */
+        if (!Lumen_IsDisplayAwake())
+        {
+            KeyManager_SendToUI(&key_event);
+            continue;
+        }
+
+        /* 蓝牙音源 + Music 页：按键转换为蓝牙控制命令（经 music_cmd_queue 由 MusicTask 执行） */
+        if (KeyMgr_HandleBtMusicKey(&key_event))
         {
             continue;
         }
@@ -129,8 +216,11 @@ void KeyManllegeTask(void *argument)
             log_printf("[KEYMGR] id=%u long\r\n", (unsigned)key_event.id);
             break;
 
-        case KEY_EVT_DOWN:
         case KEY_EVT_UP:
+            /* 松开事件由 UI 消费（关机确认取消），LED 侧无需处理 */
+            break;
+
+        case KEY_EVT_DOWN:
         case KEY_EVT_REPEAT:
         default:
             break;

@@ -4,6 +4,7 @@
 #include "lm_fonts.h"
 #include "lm_widgets.h"
 #include "music_manager.h"
+#include "audio_source_app.h"
 #include "log.h"
 
 const int32_t app_defaults[S_COUNT] = {
@@ -15,6 +16,7 @@ const int32_t app_defaults[S_COUNT] = {
     [S_USB]           = 0,
     [S_PLAY_MODE]     = 0,
     [S_VOLUME]        = 20,
+    [S_AUDIO_SRC]     = 0,      /* 0=内部 MP3 软解，1=外部蓝牙输入 */
 };
 
 /* time on the left, radios + battery on the right; 10 px tall */
@@ -45,6 +47,10 @@ static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
     {
         MusicMgr_SetVolume((uint8_t)new_v);
     }
+    else if (id == S_AUDIO_SRC)
+    {
+        (void)AudioSource_Set((uint8_t)(new_v != 0 ? AUDIO_SRC_BT : AUDIO_SRC_MP3));
+    }
 }
 
 void app_init_hooks(lm_ui_t *ui)
@@ -53,4 +59,9 @@ void app_init_hooks(lm_ui_t *ui)
     lm_subscribe(&ui->settings, app_setting_changed, NULL);
     MusicMgr_SetMode((uint8_t)lm_setting(ui, S_PLAY_MODE));
     MusicMgr_SetVolume((uint8_t)lm_setting(ui, S_VOLUME));
+    /* 默认内部 MP3 软解通道已由 DAC_App_Init 配置；仅当设置为蓝牙输入时切换 */
+    if (lm_setting(ui, S_AUDIO_SRC) != 0)
+    {
+        (void)AudioSource_Set((uint8_t)AUDIO_SRC_BT);
+    }
 }

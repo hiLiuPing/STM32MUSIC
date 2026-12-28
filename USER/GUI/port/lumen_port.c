@@ -32,6 +32,7 @@
 #include "st7305_2p9_bw.h"
 
 #include "apps.h"
+#include "app_shutdown.h"
 #include "lm_config.h"
 #include "usb_msc_app.h"
 #include "music_manager.h"
@@ -250,6 +251,32 @@ lm_ui_t *Lumen_GetUi(void)
 }
 
 /*
+ * 当前是否处于“可由蓝牙音乐按键接管的界面”：
+ * LUMEN 已就绪、顶层页面是 Music，且 Music 设置面板未打开。
+ * KeyManllegeTask 在 AudioSource_IsBt() 且此函数为真时，把 OK/左右键
+ * 分发为蓝牙控制命令（播放暂停/切歌/长按音量），其余情况照常送 UI。
+ */
+bool Lumen_IsMusicControlActive(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    return (lm_top(&s_ui) == app_music()) && !app_music_is_settings_open();
+}
+
+/* 屏幕是否已点亮且未处于息屏变暗状态。亮屏过渡（TURNING_ON）也按未唤醒处理，
+ * 保证息屏后的第一个按键只负责点亮屏幕，不触发音乐/页面操作。 */
+bool Lumen_IsDisplayAwake(void)
+{
+    if (!s_ready)
+    {
+        return false;
+    }
+    return (s_ui.power == LM_PWR_ON) && !s_ui.dimmed;
+}
+
+/*
  * 把 KeyTask/KeyManllegeTask 分发来的原始按键事件映射成 LUMEN 事件并投递。
  * 实际消费顺序由 LUMEN 事件链决定：
  *   modal overlay -> 全局手势(BACK LONG) -> 当前页面 ops->key() -> 默认 BACK 返回。
@@ -265,6 +292,30 @@ void Lumen_HandleKeyEvent(const key_event_t *evt)
         return;
     }
 
+    /* 任意界面长按 BACK：启动关机确认动画（满时长断电，松手取消）。
+     * 息屏/变暗状态下长按仅用于唤醒屏幕，不直接进入关机流程。 */
+    if ((evt->id == KEY_ID_B) && (evt->type == KEY_EVT_LONG))
+    {
+        if ((s_ui.power == LM_PWR_ON) && !s_ui.dimmed)
+        {
+            lm_activity(&s_ui);
+            Shutdown_Overlay_Start(&s_ui);
+            return;
+        }
+        if ((s_ui.power == LM_PWR_OFF) || (s_ui.power == LM_PWR_TURNING_OFF) || s_ui.dimmed)
+        {
+            lm_ui_post(&s_ui, LM_KEY_BACK, LM_LONG);
+        }
+        return;
+    }
+
+    /* 关机动画显示期间：屏蔽长按连发，避免无意义事件堆积；
+     * 松开事件（UP）仍需下发以取消动画。 */
+    if (Shutdown_Overlay_IsActive() && (evt->id == KEY_ID_B) && (evt->type == KEY_EVT_REPEAT))
+    {
+        return;
+    }
+
     switch (evt->id)
     {
     case KEY_ID_LEFT:  key = LM_KEY_PREV; break;
@@ -276,9 +327,10 @@ void Lumen_HandleKeyEvent(const key_event_t *evt)
 
     switch (evt->type)
     {
-    case KEY_EVT_CLICK:  kind = LM_PRESS;  break;
-    case KEY_EVT_LONG:   kind = LM_LONG;   break;
-    case KEY_EVT_REPEAT: kind = LM_REPEAT; break;
+    case KEY_EVT_CLICK:  kind = LM_PRESS;   break;
+    case KEY_EVT_LONG:   kind = LM_LONG;    break;
+    case KEY_EVT_REPEAT: kind = LM_REPEAT;  break;
+    case KEY_EVT_UP:     kind = LM_RELEASE; break;
     default:             return;
     }
 
@@ -386,5 +438,54 @@ void Lumen_Tick(void)
             }
         }
     }
-    lm_ui_tick(&s_ui);
+    /* 每秒打印自动息屏倒计时（RTC 1Hz 秒计数变化时输出一次） */
+    {
+        static bool s_log_valid = false;
+        static uint32_t s_last_sec = 0U;
+        lm_power_t before = s_ui.power;
+        uint32_t rtc_now = s_rtc_1hz_count;
+
+        lm_ui_tick(&s_ui);
+
+        if ((s_ui.power == LM_PWR_ON) && (!s_log_valid || (rtc_now != s_last_sec)))
+        {
+            int32_t lim = lm_setting(&s_ui, LM_S_AUTOSLEEP);
+
+            s_log_valid = true;
+            s_last_sec = rtc_now;
+            if (lim > 0)
+            {
+                long remain = (long)lim - (long)s_ui.idle;
+
+                if (remain < 0)
+                {
+                    remain = 0;
+                }
+                log_printf("[LUMEN] sleep in %lds (idle=%lu lim=%ld)\r\n",
+                           remain,
+                           (unsigned long)s_ui.idle,
+                           (long)lim);
+            }
+            else
+            {
+                log_printf("[LUMEN] sleep off (idle=%lu)\r\n", (unsigned long)s_ui.idle);
+            }
+        }
+        if ((before != LM_PWR_ON) && (s_ui.power == LM_PWR_ON))
+        {
+            log_printf("[LUMEN] on   lim=%ld rtc=%lu idle=%lu mark=%lu\r\n",
+                       (long)lm_setting(&s_ui, LM_S_AUTOSLEEP),
+                       (unsigned long)rtc_now,
+                       (unsigned long)s_ui.idle,
+                       (unsigned long)s_ui.idle_mark);
+        }
+        if ((before == LM_PWR_ON) && (s_ui.power != LM_PWR_ON))
+        {
+            log_printf("[LUMEN] sleep idle=%lu lim=%ld rtc=%lu mark=%lu\r\n",
+                       (unsigned long)s_ui.idle,
+                       (long)lm_setting(&s_ui, LM_S_AUTOSLEEP),
+                       (unsigned long)rtc_now,
+                       (unsigned long)s_ui.idle_mark);
+        }
+    }
 }
