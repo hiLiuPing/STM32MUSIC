@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-#define MUSIC_TITLE_MAX   48
+#define MUSIC_TITLE_MAX   64
 
 typedef enum
 {

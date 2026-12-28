@@ -32,7 +32,11 @@
 #include "st7305_2p9_bw.h"
 
 #include "apps.h"
+#include "app_i18n.h"
 #include "app_shutdown.h"
+#include "fw_info.h"
+#include "font_ext.h"
+#include "power_app.h"
 #include "lm_config.h"
 #include "usb_msc_app.h"
 #include "music_manager.h"
@@ -64,20 +68,39 @@ static bool    s_ready;
 static bool    s_panel_power_ready;   /* 初始化完成后才允许 0x28/0x29 控制 */
 static volatile uint32_t s_rtc_1hz_count;   /* RTC 1Hz 唤醒中断秒计数 */
 
+/* 定时关机：基于 RTC 1Hz 秒计数，息屏（power==OFF）后仍有效；
+ * 到期由 RTC 中断通知 UI 任务执行 Power_App_Off()。 */
+static volatile uint32_t s_timer_period_sec;
+static volatile uint32_t s_timer_deadline_sec;
+static volatile bool     s_timer_armed;
+static volatile bool     s_timer_expired;
+
 /* ================================================================ RTC 1Hz 唤醒 */
 /* MX_RTC_Init 配置的 RTC 唤醒定时器（1Hz）每来一次中断计数 +1；
- * 用于自动息屏计时，后续 Stop 模式下也作为 1s 节拍唤醒源。 */
+ * 用于自动息屏计时、定时关机倒计时，后续 Stop 模式下也作为 1s 节拍唤醒源。 */
 void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
 {
     BaseType_t woken = pdFALSE;
 
     (void)hrtc;
     s_rtc_1hz_count++;
+
+    /* 定时关机到期：即使屏幕已关闭也唤醒 UI 任务执行关机 */
+    if (s_timer_armed && ((int32_t)(s_rtc_1hz_count - s_timer_deadline_sec) >= 0))
+    {
+        s_timer_armed = false;
+        s_timer_expired = true;
+        if (UITaskHandle != NULL)
+        {
+            (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_TIMER_OFF, eSetBits, &woken);
+        }
+    }
+
     if (s_ready && (s_ui.power != LM_PWR_OFF) && (UITaskHandle != NULL))
     {
         (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_RTC_TICK, eSetBits, &woken);
-        portYIELD_FROM_ISR(woken);
     }
+    portYIELD_FROM_ISR(woken);
 }
 
 /* ================================================================ 日志 */
@@ -126,7 +149,7 @@ static void build_gram(const uint8_t *fb, uint8_t *gram)
     }
 }
 
-static void port_flush(void *ctx, const uint8_t *fb, uint8_t pages)
+static void port_flush(void *ctx, const uint8_t *fb, uint32_t pages)
 {
     (void)ctx;
     (void)pages;                             /* 整屏重绘，忽略脏页位图 */
@@ -390,7 +413,66 @@ int Lumen_PortInit(void)
     lumen_log("[LUMEN] st7305 %dx%d init ok, keys_raw=0x%02X",
               (int)ST7305_LANDSCAPE_WIDTH, (int)ST7305_LANDSCAPE_HEIGHT,
               (unsigned)port_keys(NULL));
+    log_printf("[FW] %s build %s %s\r\n", FW_VERSION_STR, FW_BUILD_DATE_STR, FW_BUILD_TIME_STR);
     return 0;
+}
+
+/* ================================================================ 定时关机接口 */
+void Lumen_TimerOff_SetPeriod(uint32_t seconds)
+{
+    taskENTER_CRITICAL();
+    s_timer_period_sec = seconds;
+    s_timer_expired = false;
+    if (seconds > 0U)
+    {
+        s_timer_deadline_sec = s_rtc_1hz_count + seconds;
+        s_timer_armed = true;
+    }
+    else
+    {
+        s_timer_armed = false;
+    }
+    taskEXIT_CRITICAL();
+}
+
+void Lumen_TimerOff_Activity(void)
+{
+    uint32_t period = s_timer_period_sec;
+
+    if (period == 0U)
+    {
+        return;
+    }
+    taskENTER_CRITICAL();
+    s_timer_deadline_sec = s_rtc_1hz_count + period;
+    s_timer_armed = true;
+    s_timer_expired = false;
+    taskEXIT_CRITICAL();
+}
+
+uint32_t Lumen_TimerOff_RemainingSec(void)
+{
+    uint32_t rem = 0U;
+
+    taskENTER_CRITICAL();
+    if (s_timer_armed)
+    {
+        int32_t d = (int32_t)(s_timer_deadline_sec - s_rtc_1hz_count);
+        rem = (d > 0) ? (uint32_t)d : 0U;
+    }
+    taskEXIT_CRITICAL();
+    return rem;
+}
+
+bool Lumen_TimerOff_TakeExpired(void)
+{
+    bool expired;
+
+    taskENTER_CRITICAL();
+    expired = s_timer_expired;
+    s_timer_expired = false;
+    taskEXIT_CRITICAL();
+    return expired;
 }
 
 uint32_t Lumen_PortNextWakeMs(void)
@@ -414,6 +496,15 @@ void Lumen_Tick(void)
     {
         return;
     }
+    /* 先收外置字库回传的字形，保证本帧渲染即可用上新字形 */
+    FontExt_Poll();
+    /* 定时关机到期：执行关机并退出（Power_App_Off 会切断供电） */
+    if (Lumen_TimerOff_TakeExpired())
+    {
+        log_printf("[PWR] timer off\r\n");
+        Power_App_Off();
+        return;
+    }
     /* 电脑端“安全弹出”后 usb_msc_app 会自动退出 U 盘模式，这里把设置开关同步回关闭并恢复存储任务。 */
     if (s_ui.settings.v[S_USB] != 0 && USB_MSC_App_IsEnabled() == 0)
     {
@@ -432,8 +523,8 @@ void Lumen_Tick(void)
             }
             else
             {
-                char msg[24];
-                snprintf(msg, sizeof(msg), "Index failed %d", rr);
+                char msg[32];
+                snprintf(msg, sizeof(msg), "%s %d", app_i18n("Index failed"), rr);
                 lm_toast(&s_ui, msg, LM_ICON_INFO);
             }
         }

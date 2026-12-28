@@ -9,7 +9,17 @@ static inline int16_t s16_min(int16_t a, int16_t b) { return (a < b) ? a : b; }
 static inline int16_t s16_max(int16_t a, int16_t b) { return (a > b) ? a : b; }
 
 
-static uint8_t s_display_buffer[ST7305_BUFFER_SIZE] __attribute__((section(".ccmram")));
+/*
+ * 面板显存双缓冲（乒乓）：DMA 从 s_gram[s_front_idx] 读取发送，同时 CPU 把
+ * 下一帧构建到 s_gram[s_back_idx]；flush 提交时交换两个索引。
+ * 注意：STM32F407 的 DMA 不能访问 CCM，因此缓冲必须放在 SRAM（.sram2_dma
+ * 由链接脚本定位到 SRAM2，DMA2 可访问）。
+ */
+static uint8_t s_gram[2][ST7305_BUFFER_SIZE]
+    __attribute__((section(".sram2_dma"), aligned(4)));
+static uint8_t s_front_idx = 0U;   /* 当前已提交 / 正在被 DMA 读取的缓冲 */
+static uint8_t s_back_idx = 1U;    /* CPU 正在构建下一帧的缓冲 */
+#define ST7305_BACK_BUF (s_gram[s_back_idx])
 
 static bool s_hpm_mode = false;
 static bool s_lpm_mode = false;
@@ -25,6 +35,26 @@ static int16_t s_pending_height = 0;
 static uint8_t s_rotation = 0;
 static ST7305_QuantizeMode_t s_quantize_mode = ST7305_QUANTIZE_THRESHOLD;
 
+#define ST7305_DMA_TIMEOUT_MS   100U
+
+/* 等待上一帧 DMA 发送完成；超时则中止传输并释放片选，避免总线卡死。 */
+static void st7305_dma_wait_idle(void) {
+    uint32_t t0;
+
+    if (!s_transfer_busy) {
+        return;
+    }
+    t0 = HAL_GetTick();
+    while (s_transfer_busy && ((HAL_GetTick() - t0) < ST7305_DMA_TIMEOUT_MS)) {
+        /* 等待 DMA 完成中断置 s_transfer_busy=false */
+    }
+    if (s_transfer_busy) {
+        (void)HAL_SPI_Abort(ST7305_SPI_HANDLE);
+        CS_HIGH();
+        s_transfer_busy = false;
+    }
+}
+
 static void st7305_spi_write_bytes(const uint8_t *data, uint32_t len) {
     while (len > 0U) {
         uint16_t chunk = (len > 0xFFFFU) ? 0xFFFFU : (uint16_t)len;
@@ -35,6 +65,8 @@ static void st7305_spi_write_bytes(const uint8_t *data, uint32_t len) {
 }
 
 void ST7305_WriteRegister(uint8_t reg) {
+    /* 寄存器操作前必须等上一帧整屏 DMA 结束，否则会与正在发送的像素流冲突 */
+    st7305_dma_wait_idle();
     DC_LOW();
     CS_LOW();
     HAL_SPI_Transmit(ST7305_SPI_HANDLE, &reg, 1U, HAL_MAX_DELAY);
@@ -42,6 +74,7 @@ void ST7305_WriteRegister(uint8_t reg) {
 }
 
 void ST7305_WriteParameter(uint8_t data) {
+    st7305_dma_wait_idle();
     DC_HIGH();
     CS_LOW();
     HAL_SPI_Transmit(ST7305_SPI_HANDLE, &data, 1U, HAL_MAX_DELAY);
@@ -301,15 +334,15 @@ void ST7305_DisplayInversion(bool enabled) {
 }
 
 uint8_t *ST7305_GetFrameBuffer(void) {
-    return s_display_buffer;
+    return ST7305_BACK_BUF;
 }
 
 void ST7305_Fill(uint8_t data) {
-    memset(s_display_buffer, data, ST7305_BUFFER_SIZE);
+    memset(ST7305_BACK_BUF, data, ST7305_BUFFER_SIZE);
 }
 
 void ST7305_ClearDisplay(void) {
-    memset(s_display_buffer, 0x00, ST7305_BUFFER_SIZE);
+    memset(ST7305_BACK_BUF, 0x00, ST7305_BUFFER_SIZE);
 }
 
 void ST7305_WritePackedPoint(uint16_t physical_x, uint16_t physical_y, bool enabled) {
@@ -319,9 +352,9 @@ void ST7305_WritePackedPoint(uint16_t physical_x, uint16_t physical_y, bool enab
     const uint16_t byte_index = (uint16_t)((physical_y / 2U) * ST7305_DATA_WIDTH + (physical_x / 4U));
     const uint8_t bit = (uint8_t)(7U - (uint8_t)((physical_x % 4U) * 2U + (physical_y % 2U)));
     if (enabled) {
-        s_display_buffer[byte_index] |= (uint8_t)(1U << bit);
+        ST7305_BACK_BUF[byte_index] |= (uint8_t)(1U << bit);
     } else {
-        s_display_buffer[byte_index] &= (uint8_t)(~(1U << bit));
+        ST7305_BACK_BUF[byte_index] &= (uint8_t)(~(1U << bit));
     }
 }
 
@@ -442,6 +475,7 @@ void ST7305_DisplayPartial(int16_t x, int16_t y, int16_t width, int16_t height) 
     if ((width <= 0) || (height <= 0)) {
         return;
     }
+    st7305_dma_wait_idle();
     const int16_t lx0 = s16_max(0, x);
     const int16_t ly0 = s16_max(0, y);
     const int16_t lx1 = s16_min((int16_t)ST7305_LANDSCAPE_WIDTH, (int16_t)(x + width));
@@ -476,7 +510,7 @@ void ST7305_DisplayPartial(int16_t x, int16_t y, int16_t width, int16_t height) 
     const uint16_t byte_x0 = (uint16_t)(group_x0 * 3U);
     const uint16_t bytes_per_row = (uint16_t)((group_x1 - group_x0 + 1U) * 3U);
     for (uint16_t row = row_y0; row <= row_y1; ++row) {
-        st7305_spi_write_bytes(s_display_buffer + (uint32_t)row * ST7305_DATA_WIDTH + byte_x0,
+        st7305_spi_write_bytes(ST7305_BACK_BUF + (uint32_t)row * ST7305_DATA_WIDTH + byte_x0,
                                bytes_per_row);
     }
     CS_HIGH();
@@ -484,31 +518,41 @@ void ST7305_DisplayPartial(int16_t x, int16_t y, int16_t width, int16_t height) 
 }
 
 void ST7305_Display(void) {
+    uint8_t prev_front;
+    HAL_StatusTypeDef st;
+
+    /* 确保上一帧 DMA 已经结束，再操作面板寄存器/启动新传输 */
+    st7305_dma_wait_idle();
+
     if (s_pending_region_valid) {
         const int32_t area = (int32_t)s_pending_width * s_pending_height;
         const int32_t screen_area = (int32_t)ST7305_LANDSCAPE_WIDTH * ST7305_LANDSCAPE_HEIGHT;
         if (area * 100 < screen_area * 60) {
             ST7305_DisplayPartial(s_pending_x, s_pending_y, s_pending_width, s_pending_height);
-        } else {
-            ST7305_SetAddress();
-            DC_HIGH();
-            CS_LOW();
-            s_transfer_busy = true;
-            st7305_spi_write_bytes(s_display_buffer, ST7305_BUFFER_SIZE);
-            CS_HIGH();
-            s_transfer_busy = false;
+            s_pending_region_valid = false;
+            return;
         }
         s_pending_region_valid = false;
-        return;
     }
+
+    /* 指针交换：后台缓冲成为新的发送缓冲，旧前台缓冲交给 CPU 构建下一帧 */
+    prev_front = s_front_idx;
+    s_front_idx = s_back_idx;
+    s_back_idx = prev_front;
 
     ST7305_SetAddress();
     DC_HIGH();
     CS_LOW();
     s_transfer_busy = true;
-    st7305_spi_write_bytes(s_display_buffer, ST7305_BUFFER_SIZE);
-    CS_HIGH();
-    s_transfer_busy = false;
+    st = HAL_SPI_Transmit_DMA(ST7305_SPI_HANDLE, s_gram[s_front_idx], ST7305_BUFFER_SIZE);
+    if (st != HAL_OK) {
+        /* 启动失败回滚指针并释放片选，数据仍保留在后台缓冲等待下次提交 */
+        CS_HIGH();
+        s_back_idx = s_front_idx;
+        s_front_idx = prev_front;
+        s_transfer_busy = false;
+    }
+    /* 成功时由 HAL_SPI_TxCpltCallback（DMA 完成中断）拉高 CS 并清 busy */
 }
 
 void ST7305_StartPartialTransfer(int16_t x, int16_t y, int16_t width, int16_t height,
@@ -523,7 +567,7 @@ bool ST7305_IsTransferBusy(void) {
 }
 
 void ST7305_WaitTransferComplete(void) {
-    s_transfer_busy = false;
+    st7305_dma_wait_idle();
 }
 
 void ST7305_SetRotation(uint8_t rot) {
@@ -574,7 +618,7 @@ void ST7305_BlitMono1Fast(const uint8_t *pixels, uint16_t stride_bytes) {
         /* 输入行主序：pixels[ly * stride + (lx >> 3)]，
          * 同一字节内 lx=2r / 2r+1 对应 bit(sh+1) / bit(sh)，列字节为 r>>2。 */
         const uint8_t *colbase = pixels + (uint32_t)(r >> 2);
-        uint8_t *dst = s_display_buffer + (uint32_t)r * ST7305_DATA_WIDTH;
+        uint8_t *dst = ST7305_BACK_BUF + (uint32_t)r * ST7305_DATA_WIDTH;
         for (uint16_t g = 0; g < ST7305_DATA_WIDTH; ++g) {
             const uint16_t ly = (uint16_t)(ST7305_LANDSCAPE_HEIGHT - 1U - 4U * g);
             const uint8_t p0 = (uint8_t)((colbase[(uint32_t)ly * stride_bytes] >> sh) & 3U);
@@ -764,5 +808,20 @@ void ST7305_DrawFilledPolygon(const uint16_t *points, int n, uint16_t color) {
                 ST7305_DrawPixel((int16_t)x, (int16_t)y, color);
             }
         }
+    }
+}
+/* SPI1 DMA 整屏发送完成/错误回调：拉高片选并释放显存缓冲。
+ * HAL_SPI_Transmit_DMA 完成时在 DMA2 Stream5 中断上下文调用。 */
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi) {
+    if (hspi == ST7305_SPI_HANDLE) {
+        CS_HIGH();
+        s_transfer_busy = false;
+    }
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi) {
+    if (hspi == ST7305_SPI_HANDLE) {
+        CS_HIGH();
+        s_transfer_busy = false;
     }
 }

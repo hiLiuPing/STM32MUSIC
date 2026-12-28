@@ -95,7 +95,7 @@ target_link_libraries(your_app lumen_ui)
     }
 
     /* fb 是 1024 字节的页格式帧缓冲（和 SSD1306 一样），pages 的第 p 位为 1 表示第 p 页有变化 */
-    static void port_flush(void *ctx, const uint8_t *fb, uint8_t pages)
+    static void port_flush(void *ctx, const uint8_t *fb, uint32_t pages)
     {
         for (uint8_t p = 0; p < LM_PAGES; p++)
             if (pages & (1u << p))

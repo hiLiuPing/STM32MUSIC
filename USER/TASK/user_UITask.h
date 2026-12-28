@@ -6,12 +6,16 @@
  * 通知位（xTaskNotify eSetBits -> UITask）：
  *   - UI_NOTIFY_KEY      : KeyManllegeTask 已向 ui_key_queue 投递按键；
  *   - UI_NOTIFY_MUSIC_EVT: AudioTask/StorageTask 已向 music_evt_queue 投递播放/重建事件；
- *   - UI_NOTIFY_RTC_TICK : RTC 1Hz 唤醒中断秒计数已递增（驱动自动息屏计时/后续 Stop 唤醒）。
+ *   - UI_NOTIFY_RTC_TICK : RTC 1Hz 唤醒中断秒计数已递增（驱动自动息屏计时/后续 Stop 唤醒）；
+ *   - UI_NOTIFY_TIMER_OFF: 定时关机倒计时到期（息屏状态下也会唤醒 UI 执行关机）；
+ *   - UI_NOTIFY_FONT_EVT : StorageTask 已回传外置字库字形（font_resp_queue），需刷新界面。
  * 无事件时按 Lumen_PortNextWakeMs() 决定：动画期 10ms，静止亮屏 1000ms，息屏无限等待。
  */
 #define UI_NOTIFY_KEY          (1UL << 0)
 #define UI_NOTIFY_MUSIC_EVT    (1UL << 1)
 #define UI_NOTIFY_RTC_TICK     (1UL << 2)
+#define UI_NOTIFY_TIMER_OFF    (1UL << 3)
+#define UI_NOTIFY_FONT_EVT     (1UL << 4)
 
 void UITask(void *argument);
 

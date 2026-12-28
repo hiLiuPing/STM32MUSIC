@@ -65,9 +65,23 @@ int lm_roll_width(lm_roll_t *r, lm_gfx_t *g)
     return lm_text_w(g, r->text);
 }
 
+/* 字符串含非 ASCII（中文等 UTF-8 多字节字符）时不能逐字节滚动 */
+static bool has_wide_char(const char *s)
+{
+    while ((s != NULL) && (*s != '\0')) {
+        if (((unsigned char)*s) >= 0x80U) return true;
+        s++;
+    }
+    return false;
+}
+
 int lm_roll_draw(lm_roll_t *r, lm_gfx_t *g, float x, float y)
 {
     lm_font(g, r->font);
+    if (has_wide_char(lm_translate(r->text))) {
+        /* 中文等宽字符无法按字节逐个滚动：整串直接绘制（宽度仍按 lm_text_w 对齐） */
+        return lm_text(g, x, y, r->text);
+    }
     int fh = lm_font_h(g);
     float step = (float)fh + 2.f;
     float cx = (float)lm_roundi(x);

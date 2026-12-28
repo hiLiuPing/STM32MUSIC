@@ -19,7 +19,7 @@ static void dim_backdrop(lm_gfx_t *g, float amount)
 /* ======================================================================= toast */
 typedef struct {
     lm_overlay_t base;
-    char text[24];
+    char text[64];
     lm_icon_t icon;
     float life, w;
     lm_spring_t y;
@@ -88,7 +88,7 @@ void lm_toast(lm_ui_t *ui, const char *text, lm_icon_t icon)
     t->base.modal = false;
     t->base.closing = t->base.dead = false;
     t->base.age = 0;
-    snprintf(t->text, sizeof(t->text), "%s", text);
+    snprintf(t->text, sizeof(t->text), "%s", lm_translate(text));
     t->icon = icon;
     t->life = 1.8f;
     lm_font(&ui->gfx, LM_FONT_UI);
@@ -192,7 +192,7 @@ static void dialog_render(lm_overlay_t *o, lm_gfx_t *g)
 
     /* content is laid out once at 1:1 into a scratch buffer, then scaled
      * about a pivot that travels from the opener to the centre */
-    uint8_t *buf = ui->tr.active ? 0 : ui->buf_b;
+    uint8_t *buf = ui->tr.active ? 0 : ui->buf_a;
     if (buf) { lm_gfx_target(g, buf); lm_gfx_clear(g); }
     float dx = dl->shake.value;
     lm_gfx_off_push(g, dx, 0);
@@ -217,9 +217,10 @@ static void dialog_render(lm_overlay_t *o, lm_gfx_t *g)
         lm_gfx_mode(g, LM_SET);
     } else {
         lm_draw_spinner(g, DX + DW / 2.f, DY + 30, 14, dl->busy, 3.f);
-        char t[24];
+        char t[48];
         int dots = 1 + (int)(dl->busy * 4.f) % 3;
-        snprintf(t, sizeof(t), "%s%.*s", dl->d.busy_text, dots, "...");
+        const char *bt = lm_translate(dl->d.busy_text);
+        snprintf(t, sizeof(t), "%s%.*s", (bt != NULL) ? bt : "", dots, "...");
         lm_text_center(g, DX + DW / 2.f, DY + 56, t);
     }
     lm_gfx_off_pop(g);

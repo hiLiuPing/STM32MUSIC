@@ -47,6 +47,19 @@ void Lumen_Tick(void);
  * 0xFFFFFFFF 表示可无限期阻塞等待任务通知（息屏且无需定时检查时）。 */
 uint32_t Lumen_PortNextWakeMs(void);
 
+/*
+ * 定时关机倒计时（基于 RTC 1Hz 计数，息屏期间仍继续计时）：
+ *   SetPeriod  : 设置周期（秒）并重新开始倒计时（0 = 关闭）；
+ *   Activity   : 任意按键操作时刷新倒计时；
+ *   Remaining  : 查询剩余秒数（供设置项显示倒计时）；
+ *   TakeExpired: 读取并清除到期标志（由 UITask/Lumen_Tick 消费后执行关机）。
+ * 以上接口均为短临界区操作，可在任务上下文调用。
+ */
+void Lumen_TimerOff_SetPeriod(uint32_t seconds);
+void Lumen_TimerOff_Activity(void);
+uint32_t Lumen_TimerOff_RemainingSec(void);
+bool Lumen_TimerOff_TakeExpired(void);
+
 #ifdef __cplusplus
 }
 #endif

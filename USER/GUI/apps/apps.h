@@ -8,7 +8,7 @@
 #include "lm_ui.h"
 
 /* app-level settings extend the framework ids */
-enum { S_USB = LM_S_USER, S_PLAY_MODE, S_VOLUME, S_AUDIO_SRC, S_COUNT };
+enum { S_USB = LM_S_USER, S_PLAY_MODE, S_VOLUME, S_AUDIO_SRC, S_TIMER_OFF, S_LANGUAGE, S_COUNT };
 extern const int32_t app_defaults[S_COUNT];
 
 /* page factories (each page is a static singleton) */

@@ -8,7 +8,7 @@
 
 #include "main.h"
 #include "log.h"
-#include "mp3dec.h"
+#include "minimp3.h"
 
 #include "user_TasksInit.h"
 #include "user_AudioTask.h"
@@ -43,7 +43,8 @@ typedef enum
 } audio_state_t;
 
 static audio_state_t s_state = AUDIO_STATE_IDLE;
-static HMP3Decoder s_decoder = NULL;
+/* minimp3 解码器持久状态（约 6.5KB），放 CCM RAM；暂存区在 minimp3.h 内同样放 CCM */
+static mp3dec_t s_decoder __attribute__((section(".ccmram")));
 
 static uint8_t s_in_buf[AUDIO_IN_BUF_SIZE] __attribute__((section(".ccmram")));
 static uint8_t *s_in_ptr = s_in_buf;
@@ -145,25 +146,25 @@ static int ring_read_current(uint8_t *dst, int max_len)
 
 /* ================================================================ MP3 解码 */
 /*
- * 解码一帧 MP3。参考 Pebby-Player 的做法：
- *  1) 先找同步字并用 MP3GetNextFrameInfo 校验帧头；
- *  2) 计算整帧字节数，确认整帧（含 main data）都在输入缓冲内才调用 MP3Decode；
- *  3) 数据不足时只搬移剩余字节并补数据，不消费帧头。
- * Helix 的 MP3Decode 在返回 ERR_MP3_INDATA_UNDERFLOW 之前已经把 inbuf/bytesLeft
- * 推进过帧头+边信息，若不先保证整帧完整，重试会把 main data 当同步字继续解析，
- * 产生大量假帧 -> 输出噪声/杂音；旧实现正是这样写的。
+ * 使用 minimp3 解码一帧 MP3（16bit 立体声交织输出到 dst）。
+ * 流式输入适配：minimp3 的 mp3dec_decode_frame() 要求整帧数据都在缓冲内，
+ * 且从帧头起始、长度恰好为一帧时调用可保持位池（bit reservoir）连续。
+ * 因此先用 minimp3_find_frame() 校验帧头并算出整帧字节数：
+ *   - 返回 1：整帧已齐，交给 mp3dec_decode_frame() 解码，成功后消费整帧；
+ *   - 返回 0：找到同步帧但数据不足，搬移剩余数据并补读；
+ *   - 返回 -1：无同步帧，丢弃缓冲重新读取。
+ * 解码器状态（IMDCT 重叠、QMF 状态、位池）保存在 s_decoder 中，切歌时清零。
  */
 static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
 {
     for (;;)
     {
-        int off;
-        uint8_t *p;
-        int left;
-        int err;
-        MP3FrameInfo info;
+        int off = 0;
+        int frame_bytes = 0;
+        int found;
+        int n;
         int total_samples;
-        int frame_bytes;
+        mp3dec_frame_info_t info;
 
         if (s_in_left <= 0)
         {
@@ -184,131 +185,35 @@ static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
             s_in_left = got;
         }
 
-        off = MP3FindSyncWord(s_in_ptr, s_in_left);
-        if (off < 0)
+        found = minimp3_find_frame(s_in_ptr, s_in_left, &off, &frame_bytes);
+        if (found < 0)
         {
+            /* 缓冲内没有合法帧头（标签/垃圾数据）：只保留末尾 3 字节
+             * （可能是被截断的下一帧帧头），其余丢弃后补读数据。 */
+            memmove(s_in_buf, s_in_ptr + (s_in_left - 3), 3U);
             s_in_ptr = s_in_buf;
-            s_in_left = 0;
-            continue;
+            s_in_left = 3;
+            goto need_more;
         }
         if (off > 0)
         {
             s_in_ptr += off;
             s_in_left -= off;
         }
-
-        /* 帧头至少 4 字节，不足先补数据 */
-        if (s_in_left < 4)
+        if (found == 0)
         {
             goto need_more;
         }
 
-        if (MP3GetNextFrameInfo(s_decoder, &info, s_in_ptr) != ERR_MP3_NONE ||
-            info.layer != 3 || info.nChans <= 0 || info.samprate <= 0 || info.bitrate <= 0)
+        memset(&info, 0, sizeof(info));
+        n = mp3dec_decode_frame(&s_decoder, s_in_ptr, frame_bytes, dst, &info);
+        if (n <= 0 || info.channels < 1 || info.channels > 2 || info.hz <= 0)
         {
-            /* 假同步字：前进 1 字节继续搜索 */
-            s_in_ptr++;
-            s_in_left--;
-            continue;
-        }
-
-        /* 整帧字节数（帧头+CRC+边信息+main data，标准 144/72 公式 + padding） */
-        frame_bytes = ((info.version == MPEG1) ? 144 : 72) * info.bitrate / info.samprate +
-                      (int)((s_in_ptr[2] >> 1) & 0x01U);
-        if (frame_bytes < 24 || s_in_left < frame_bytes)
-        {
-            goto need_more;
-        }
-
-        p = s_in_ptr;
-        left = s_in_left;
-        err = MP3Decode(s_decoder, &p, &left, dst, 0);
-        if (err == ERR_MP3_NONE)
-        {
-            s_in_ptr = p;
-            s_in_left = left;
-
-            MP3GetLastFrameInfo(s_decoder, &info);
-            total_samples = info.outputSamps;
-            if (total_samples <= 0 || info.nChans <= 0 || info.samprate <= 0)
+            /* 坏帧（帧头合法但边信息/数据损坏）：丢弃整帧后继续搜索 */
+            if (s_in_left > frame_bytes)
             {
-                continue;
-            }
-
-            if ((size_t)total_samples > (sizeof(s_stage) / sizeof(s_stage[0])))
-            {
-                audio_log_printf("[AUDIO] mp3 output too large samples=%d chans=%d\r\n",
-                           total_samples, info.nChans);
-                continue;
-            }
-
-            if (info.samprate != (int)s_sample_rate)
-            {
-                s_sample_rate = (uint32_t)info.samprate;
-                s_bitrate = (uint32_t)info.bitrate;
-            }
-            else if (s_bitrate == 0U)
-            {
-                s_bitrate = (uint32_t)info.bitrate;
-            }
-
-            if (info.nChans != 1 && info.nChans != 2)
-            {
-                audio_log_printf("[AUDIO] unsupported channel count=%d\r\n", info.nChans);
-                continue;
-            }
-
-            if (info.samprate != (int)s_last_logged_rate || info.nChans != s_last_logged_chans)
-            {
-                audio_log_printf("[AUDIO] mp3 frame rate=%d chans=%d outputSamps=%d bitrate=%d\r\n",
-                           info.samprate, info.nChans, info.outputSamps, info.bitrate);
-                s_last_logged_rate = (uint32_t)info.samprate;
-                s_last_logged_chans = info.nChans;
-            }
-
-            if (info.nChans == 1)
-            {
-                /* 单声道就地扩展为 L/R 立体声 */
-                int i;
-                for (i = total_samples - 1; i >= 0; i--)
-                {
-                    int16_t v = dst[i];
-                    dst[2 * i] = v;
-                    dst[2 * i + 1] = v;
-                }
-                *out_samples_per_ch = total_samples;
-            }
-            else
-            {
-                if ((total_samples & 1) != 0)
-                {
-                    audio_log_printf("[AUDIO] invalid stereo outputSamps=%d\r\n", total_samples);
-                    continue;
-                }
-                *out_samples_per_ch = total_samples / 2;
-            }
-            return DEC_OK;
-        }
-
-        if (err == ERR_MP3_INDATA_UNDERFLOW)
-        {
-            /* 整帧已在缓冲内，正常不应触发；保守地不消费当前帧，等更多数据 */
-            goto need_more;
-        }
-
-        if (err == ERR_MP3_MAINDATA_UNDERFLOW)
-        {
-            /* 起始于半帧/比特池未预热：本帧 main data 已被 Helix 收进 mainBuf，
-             * 跳过本帧（p/left 已指向下一帧）继续解码 */
-            if (p > s_in_buf && p <= s_in_buf + sizeof(s_in_buf) && left >= 0)
-            {
-                s_in_ptr = p;
-                s_in_left = left;
-            }
-            else if (s_in_left > 1)
-            {
-                s_in_ptr++;
-                s_in_left--;
+                s_in_ptr += frame_bytes;
+                s_in_left -= frame_bytes;
             }
             else
             {
@@ -318,18 +223,53 @@ static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
             continue;
         }
 
-        /* 其它坏帧错误：丢弃 1 字节重新搜索同步字 */
-        if (s_in_left > 1)
+        /* 消费已解码的整帧 */
+        s_in_ptr += frame_bytes;
+        s_in_left -= frame_bytes;
+
+        total_samples = n * info.channels;
+        if ((size_t)total_samples > (sizeof(s_stage) / sizeof(s_stage[0])))
         {
-            s_in_ptr++;
-            s_in_left--;
+            audio_log_printf("[AUDIO] mp3 output too large samples=%d chans=%d\r\n",
+                       total_samples, info.channels);
+            continue;
+        }
+
+        if (info.hz != (int)s_sample_rate)
+        {
+            s_sample_rate = (uint32_t)info.hz;
+            s_bitrate = (uint32_t)info.bitrate_kbps * 1000U;
+        }
+        else if (s_bitrate == 0U)
+        {
+            s_bitrate = (uint32_t)info.bitrate_kbps * 1000U;
+        }
+
+        if (info.hz != (int)s_last_logged_rate || info.channels != s_last_logged_chans)
+        {
+            audio_log_printf("[AUDIO] mp3 frame rate=%d chans=%d outputSamps=%d bitrate=%d\r\n",
+                       info.hz, info.channels, total_samples, info.bitrate_kbps * 1000);
+            s_last_logged_rate = (uint32_t)info.hz;
+            s_last_logged_chans = info.channels;
+        }
+
+        if (info.channels == 1)
+        {
+            /* 单声道就地扩展为 L/R 立体声（从后往前搬，避免覆盖源数据） */
+            int i;
+            for (i = n - 1; i >= 0; i--)
+            {
+                int16_t v = dst[i];
+                dst[2 * i] = v;
+                dst[2 * i + 1] = v;
+            }
+            *out_samples_per_ch = n;
         }
         else
         {
-            s_in_ptr = s_in_buf;
-            s_in_left = 0;
+            *out_samples_per_ch = n;
         }
-        continue;
+        return DEC_OK;
 
     need_more:
         /* 把候选帧剩余字节搬到缓冲头部，再从环形缓冲补数据 */
@@ -344,7 +284,7 @@ static int decode_one_frame(int16_t *dst, int *out_samples_per_ch)
         }
         if ((int)sizeof(s_in_buf) <= s_in_left)
         {
-            /* 缓冲已满仍凑不出完整帧（帧头损坏）：丢弃 1 字节重新同步 */
+            /* 缓冲已满仍凑不出完整帧（帧头损坏或单帧超过缓冲）：丢弃 1 字节重新同步 */
             s_in_ptr++;
             s_in_left--;
             continue;
@@ -592,8 +532,9 @@ static void audio_start_new(const audio_cmd_t *cmd)
     s_last_logged_rate = 0U;
     s_last_logged_chans = 0;
 
-    /* 重置 Helix 解码器（静态缓冲模式下会清空全部状态） */
-    s_decoder = MP3InitDecoder();
+    /* 重置 minimp3 解码器（清除上一曲残留的位池/IMDCT 重叠/QMF 状态） */
+    memset(&s_decoder, 0, sizeof(s_decoder));
+    mp3dec_init(&s_decoder);
     audio_update_mute();        /* WAIT_START 状态保持静音，直到 DMA 真正启动 */
     audio_log_printf("[AUD] new s=%lu trk=%lu vol=%u ring_s=%lu\r\n",
                (unsigned long)s_session, (unsigned long)s_track_id,
@@ -940,15 +881,9 @@ void AudioTask(void *argument)
             audio_log_printf("[AUDIO] dac app init failed (will retry)\r\n");
         }
     }
-    s_decoder = MP3InitDecoder();
-    if (s_decoder == NULL)
-    {
-        audio_log_printf("[AUDIO] mp3 decoder init failed\r\n");
-    }
-    else
-    {
-        audio_log_printf("[AUDIO] task start, decoder ready\r\n");
-    }
+    memset(&s_decoder, 0, sizeof(s_decoder));
+    mp3dec_init(&s_decoder);
+    audio_log_printf("[AUDIO] task start, decoder ready (minimp3)\r\n");
     DAC_App_LogPins();
     s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 

@@ -54,6 +54,8 @@ virtualFolder:
             - name: APP
               files:
                 - path: USER/APP/led_app.c
+                - path: USER/APP/lyric_app.c
+                - path: USER/APP/mp3_probe_app.c
                 - path: USER/APP/data_app.c
                 - path: USER/APP/sensors_app.c
                 - path: USER/APP/sd_nand_app.c
@@ -265,23 +267,9 @@ virtualFolder:
               files:
                 - path: USER/Middle/MusicLibrary/music_library.c
               folders: []
-            - name: HELIX
+            - name: MINIMP3
               files:
-                - path: USER/Middle/Helix/mp3dec.c
-                - path: USER/Middle/Helix/mp3tabs.c
-                - path: USER/Middle/Helix/real/bitstream.c
-                - path: USER/Middle/Helix/real/buffers.c
-                - path: USER/Middle/Helix/real/dct32.c
-                - path: USER/Middle/Helix/real/dequant.c
-                - path: USER/Middle/Helix/real/dqchan.c
-                - path: USER/Middle/Helix/real/huffman.c
-                - path: USER/Middle/Helix/real/hufftabs.c
-                - path: USER/Middle/Helix/real/imdct.c
-                - path: USER/Middle/Helix/real/polyphase.c
-                - path: USER/Middle/Helix/real/scalfact.c
-                - path: USER/Middle/Helix/real/stproc.c
-                - path: USER/Middle/Helix/real/subband.c
-                - path: USER/Middle/Helix/real/trigtabs.c
+                - path: USER/Middle/minimp3/minimp3.c
               folders: []
             - name: CMSIS_DSP
               files:
@@ -299,6 +287,7 @@ virtualFolder:
                   files:
                     - path: USER/GUI/apps/app_boot.c
                     - path: USER/GUI/apps/app_common.c
+                    - path: USER/GUI/apps/app_i18n.c
                     - path: USER/GUI/apps/app_home.c
                     - path: USER/GUI/apps/app_music.c
                     - path: USER/GUI/apps/app_settings.c
@@ -309,6 +298,7 @@ virtualFolder:
                 - name: GUI_PORT
                   files:
                     - path: USER/GUI/port/lumen_port.c
+                    - path: USER/GUI/port/font_ext.c
                   folders: []
     - name: Middlewares
       files: []
@@ -409,9 +399,7 @@ targets:
         - USER/Middle/AudioBuffer
         - USER/Middle/FileBrowser
         - USER/Middle/MusicLibrary
-        - USER/Middle/Helix
-        - USER/Middle/Helix/pub
-        - USER/Middle/Helix/real
+        - USER/Middle/minimp3
         - USER/Middle/CMSIS-DSP
         - USER/Middle/CMSIS-DSP/Include
         - USER/Middle/CMSIS-DSP/PrivateInclude

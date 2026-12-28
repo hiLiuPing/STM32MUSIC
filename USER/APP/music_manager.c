@@ -197,6 +197,7 @@ static void start_track(uint32_t index)
     s_state.error = false;
     s_state.position_ms = 0U;
     s_state.duration_ms = 0U;
+    s_state.file_size = 0U;
     s_state.sample_rate = 0U;
     snprintf(s_state.title, sizeof(s_state.title), "Loading...");
 
@@ -222,7 +223,9 @@ static void handle_event(const music_event_t *evt)
         {
             snprintf(s_state.title, sizeof(s_state.title), "%s", evt->title);
         }
+        /* value = 总时长（ms，StorageTask 探测得到），aux = 文件大小（字节） */
         s_state.duration_ms = evt->value;
+        s_state.file_size = evt->aux;
         s_state.position_ms = 0U;
         break;
 
@@ -243,9 +246,16 @@ static void handle_event(const music_event_t *evt)
             break;
         }
         s_state.position_ms = evt->value;
-        if (s_state.duration_ms == 0U && evt->aux != 0U)
+        /* 兜底：探测失败（duration=0）时用 文件大小*8/码率 估算总时长；
+         * 若已有明显不合理的时长（小于当前位置），也在此校正 */
+        if ((evt->aux != 0U) && (s_state.file_size != 0U) &&
+            ((s_state.duration_ms == 0U) || (s_state.duration_ms < evt->value)))
         {
-            (void)evt->aux;
+            uint64_t est = ((uint64_t)s_state.file_size * 8000ULL) / (uint64_t)evt->aux;
+            if ((est > 0ULL) && (est < 0xFFFFFFFFULL))
+            {
+                s_state.duration_ms = (uint32_t)est;
+            }
         }
         break;
 

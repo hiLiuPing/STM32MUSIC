@@ -85,6 +85,21 @@ int  lm_text_w(lm_gfx_t *g, const char *s);
 int  lm_char_w(lm_gfx_t *g, char c);
 int  lm_font_h(lm_gfx_t *g);                                       /* cap height */
 
+/* External glyph provider (installed by the port, e.g. SD bitmap font).
+ * The kernel handles UTF-8 decoding, layout and callbacks; the provider
+ * supplies metrics for non-ASCII code points and draws them. */
+typedef struct {
+    int  (*width)(lm_gfx_t *g, uint32_t cp);               /* advance px   */
+    void (*draw)(lm_gfx_t *g, float x, float y, uint32_t cp); /* top-left  */
+    int  (*height)(lm_gfx_t *g);                           /* line box px  */
+} lm_text_ext_t;
+void lm_gfx_set_ext_text(const lm_text_ext_t *ext);
+/* Optional translator hook applied to strings before measuring/drawing. */
+void lm_gfx_set_translator(const char *(*fn)(const char *s));
+const char *lm_translate(const char *s);
+/* 1bpp bitmap, row-major, MSB first, rows tightly packed (no row padding) */
+void lm_bitmap_1bpp(lm_gfx_t *g, float x, float y, int w, int h, const uint8_t *bits);
+
 /* ---- whole-buffer operations (screen coords, ignore clip/offset) ------ */
 void lm_buf_fade(uint8_t *buf, float keep);   /* keep `keep` of lit pixels */
 /* page-format column mask of the ordered dither at coverage a (0..1) for

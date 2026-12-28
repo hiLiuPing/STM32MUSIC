@@ -60,6 +60,70 @@ void RTC_ReadToBuffer(void)
 }
 
 /**
+ * @brief  计算公历星期（Monday=1 .. Sunday=7，与 RTC_WEEKDAY_* 一致）
+ */
+static uint8_t RTC_CalcWeekDay(uint16_t year, uint8_t month, uint8_t day)
+{
+    static const uint8_t t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    uint32_t y = year;
+    uint32_t w;
+
+    if (month < 3U)
+    {
+        y -= 1U;
+    }
+    w = (y + y / 4U - y / 100U + y / 400U + (uint32_t)t[month - 1U] + (uint32_t)day) % 7U;
+    return (w == 0U) ? (uint8_t)RTC_WEEKDAY_SUNDAY : (uint8_t)w;
+}
+
+/**
+ * @brief  设置 RTC 日历时间（同时写入时间与日期）
+ * @retval 0 成功，-1 参数非法，-2 写时间失败，-3 写日期失败
+ */
+int RTC_SetDateTime(uint16_t year, uint8_t month, uint8_t day,
+                    uint8_t hour, uint8_t minute, uint8_t second)
+{
+    RTC_TimeTypeDef sTime = {0};
+    RTC_DateTypeDef sDate = {0};
+
+    if ((year < 2000U) || (year > 2099U) ||
+        (month < 1U) || (month > 12U) ||
+        (day < 1U) || (day > 31U) ||
+        (hour > 23U) || (minute > 59U) || (second > 59U))
+    {
+        log_printf("[RTC] set invalid args\r\n");
+        return -1;
+    }
+
+    sTime.Hours = hour;
+    sTime.Minutes = minute;
+    sTime.Seconds = second;
+    sTime.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+    sTime.StoreOperation = RTC_STOREOPERATION_RESET;
+
+    sDate.Year = (uint8_t)(year - 2000U);
+    sDate.Month = month;
+    sDate.Date = day;
+    sDate.WeekDay = RTC_CalcWeekDay(year, month, day);
+
+    if (HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        log_printf("[RTC] set time failed\r\n");
+        return -2;
+    }
+    if (HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        log_printf("[RTC] set date failed\r\n");
+        return -3;
+    }
+    log_printf("[RTC] set %04u-%02u-%02u %02u:%02u:%02u wday=%u\r\n",
+               (unsigned)year, (unsigned)month, (unsigned)day,
+               (unsigned)hour, (unsigned)minute, (unsigned)second,
+               (unsigned)sDate.WeekDay);
+    return 0;
+}
+
+/**
  * @brief  交换时间双缓冲读写索引
  * @retval None
  */
@@ -190,12 +254,12 @@ void AppData_LogMotionTime(void)
     char time_str[16] = "00:00";
 
     Time_Format(time_str);
-    // log_printf("[IMU] x=%d y=%d z=%d tilt=%d",
-    //            (int)g_sensors_motion.x[buf],
-    //            (int)g_sensors_motion.y[buf],
-    //            (int)g_sensors_motion.z[buf],
-    //            (int)current_raw_direction);
-    // log_printf("[TIME] %s", time_str);
+    log_printf("[IMU] x=%d y=%d z=%d tilt=%d",
+               (int)g_sensors_motion.x[buf],
+               (int)g_sensors_motion.y[buf],
+               (int)g_sensors_motion.z[buf],
+               (int)current_raw_direction);
+    log_printf("[TIME] %s", time_str);
 }
 
 /* =========================================================================

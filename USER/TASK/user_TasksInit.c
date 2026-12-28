@@ -21,6 +21,7 @@
 #include "storage_service.h"
 #include "audio_service.h"
 #include "music_event.h"
+#include "font_service.h"
 
 /*
  * FreeRTOS 任务总装配入口（STM32F407VET6 / Cortex-M4F）。
@@ -51,6 +52,8 @@ QueueHandle_t storage_resp_queue = NULL;
 QueueHandle_t audio_cmd_queue = NULL;
 QueueHandle_t music_evt_queue = NULL;
 QueueHandle_t music_cmd_queue = NULL;
+QueueHandle_t font_req_queue = NULL;
+QueueHandle_t font_resp_queue = NULL;
 
 /* 硬件初始化完成标志 ------------------------------------------------------*/
 volatile uint8_t g_system_hw_ready = 0U;
@@ -104,6 +107,8 @@ void User_Tasks_Init(void)
     audio_cmd_queue = xQueueCreate(4, sizeof(audio_cmd_t));
     music_evt_queue = xQueueCreate(6, sizeof(music_event_t));
     music_cmd_queue = xQueueCreate(5, sizeof(MusicCtrlCmd));
+    font_req_queue = xQueueCreate(32, sizeof(font_req_t));
+    font_resp_queue = xQueueCreate(16, sizeof(font_resp_t));
     User_Tasks_RequireHandle(Key_Power_queue);
     User_Tasks_RequireHandle(ui_key_queue);
     User_Tasks_RequireHandle(LED_cmd_queue);
@@ -112,6 +117,8 @@ void User_Tasks_Init(void)
     User_Tasks_RequireHandle(audio_cmd_queue);
     User_Tasks_RequireHandle(music_evt_queue);
     User_Tasks_RequireHandle(music_cmd_queue);
+    User_Tasks_RequireHandle(font_req_queue);
+    User_Tasks_RequireHandle(font_resp_queue);
 
     /* 2. 创建任务（优先级、栈深参考 music_blu_ai） */
     User_Tasks_RequireStatus(xTaskCreate(HardwareInitTask,

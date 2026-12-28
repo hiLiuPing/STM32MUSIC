@@ -1,10 +1,14 @@
 #include <stdio.h>
 
 #include "apps.h"
+#include "app_i18n.h"
+#include "font_ext.h"
 #include "lm_fonts.h"
 #include "lm_widgets.h"
 #include "music_manager.h"
 #include "audio_source_app.h"
+#include "lumen_port.h"
+#include "sensors_app.h"
 #include "log.h"
 
 const int32_t app_defaults[S_COUNT] = {
@@ -17,21 +21,48 @@ const int32_t app_defaults[S_COUNT] = {
     [S_PLAY_MODE]     = 0,
     [S_VOLUME]        = 20,
     [S_AUDIO_SRC]     = 0,      /* 0=内部 MP3 软解，1=外部蓝牙输入 */
+    [S_TIMER_OFF]     = 2,      /* 定时关机：1~5 小时，默认 2 小时 */
+    [S_LANGUAGE]      = 0,      /* 菜单语言：0=English，1=中文 */
 };
 
-/* time on the left, radios + battery on the right; 10 px tall */
+/* 顶部状态条：左侧依次 时间(HH:MM) → 温度 → 电池（图标+百分比）；USB 图标仅 U 盘模式开启时显示；TINY 字体 */
 void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 {
     lm_datetime_t now;
+    char buf[24];
+    float x = 8.f;
+
     lm_now(ui, &now);
-    char t[8];
-    snprintf(t, sizeof(t), "%02d:%02d", now.hour, now.min);
     lm_font(g, LM_FONT_TINY);
-    lm_text(g, 8, y + 3, t);
-    float x = LM_W - 8 - 18;
-    lm_draw_battery(g, x, y + 3, 0.72f);
-    x -= 16;
-    lm_draw_usb(g, x, y + 8, lm_setting(ui, S_USB) != 0);
+    snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.min);
+    x = (float)lm_text(g, x, y + 3.f, buf) + 7.f;
+
+    /* 温度：SHT40，一位小数 + °C（° 为外置字库 0x00B0 字形） */
+    {
+        float t = g_sensors_environment.temp;
+        int ti = (int)(t * 10.f + ((t >= 0.f) ? 0.5f : -0.5f));
+        int ta = (ti < 0) ? -ti : ti;
+        snprintf(buf, sizeof(buf), "%s%d.%d\xC2\xB0" "C",
+                 (ti < 0) ? "-" : "", ta / 10, ta % 10);
+        x = (float)lm_text(g, x, y + 3.f, buf) + 8.f;
+    }
+
+    /* 电池：图标电量条（真实 SoC） + 百分比 */
+    {
+        float soc = g_sensors_battery.soc;
+        if (soc < 0.f) soc = 0.f;
+        if (soc > 100.f) soc = 100.f;
+        lm_draw_battery(g, x, y + 3.f, soc / 100.f);
+        x += 23.f;
+        snprintf(buf, sizeof(buf), "%d%%", (int)(soc + 0.5f));
+        lm_text(g, x, y + 3.f, buf);
+    }
+
+    /* 右上角 USB 图标：仅当 U 盘模式真正开启时显示，平时不占位置（原常驻图标已去掉） */
+    if (lm_setting(ui, S_USB) != 0)
+    {
+        lm_draw_usb(g, (float)LM_W - 18.f, y + 8.f, true);
+    }
 }
 
 /* 设置项 -> MusicManager 同步：设置菜单/弹窗修改后立即生效 */
@@ -51,10 +82,34 @@ static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
     {
         (void)AudioSource_Set((uint8_t)(new_v != 0 ? AUDIO_SRC_BT : AUDIO_SRC_MP3));
     }
+    else if (id == S_TIMER_OFF)
+    {
+        int32_t h = new_v;
+        if (h < 1) h = 1;
+        if (h > 5) h = 5;
+        Lumen_TimerOff_SetPeriod((uint32_t)h * 3600U);
+    }
+    else if (id == S_LANGUAGE)
+    {
+        /* 切换菜单语言：文本层所有 lm_text/lm_text_w 即时按新语言翻译 */
+        app_i18n_set_lang((int)new_v);
+        {
+            lm_ui_t *ui = Lumen_GetUi();
+            if (ui != NULL)
+            {
+                ui->force_full = true;
+            }
+        }
+    }
 }
 
 void app_init_hooks(lm_ui_t *ui)
 {
+    /* 安装外置中文点阵字形提供者与中英文翻译钩子（须在首帧渲染前） */
+    FontExt_Init();
+    lm_gfx_set_translator(app_i18n);
+    app_i18n_set_lang((int)lm_setting(ui, S_LANGUAGE));
+
     MusicMgr_Init();
     lm_subscribe(&ui->settings, app_setting_changed, NULL);
     MusicMgr_SetMode((uint8_t)lm_setting(ui, S_PLAY_MODE));
@@ -63,5 +118,12 @@ void app_init_hooks(lm_ui_t *ui)
     if (lm_setting(ui, S_AUDIO_SRC) != 0)
     {
         (void)AudioSource_Set((uint8_t)AUDIO_SRC_BT);
+    }
+    /* 启动定时关机倒计时：无按键操作达到设定小时数后自动关机，任意按键刷新 */
+    {
+        int32_t h = lm_setting(ui, S_TIMER_OFF);
+        if (h < 1) h = 1;
+        if (h > 5) h = 5;
+        Lumen_TimerOff_SetPeriod((uint32_t)h * 3600U);
     }
 }

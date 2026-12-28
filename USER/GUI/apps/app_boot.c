@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "apps.h"
+#include "app_i18n.h"
 #include "lm_fonts.h"
 #include "lm_math.h"
 
@@ -38,7 +39,6 @@
 #define BAR_MAXH    40.f
 
 static const char WORD[] = "HIFI";
-static const char SUB[]  = "HI-FI MUSIC PLAYER";
 
 typedef struct { lm_page_t base; bool handed; } boot_t;
 
@@ -269,15 +269,41 @@ static void render(lm_page_t *p, lm_gfx_t *g)
 
     if (t > 1.20f)
     {
+        const char *sub = app_i18n("HI-FI MUSIC PLAYER");
+        int sub_len = (int)strlen(sub);
+        int nseq = 0;
+        int reveal;
+        int blen = 0;
+        char buf[64];
+
+        /* 按 UTF-8 码点逐字显现（中文每字 3 字节，不能按字节截断） */
+        for (int i = 0; i < sub_len; )
+        {
+            unsigned char c = (unsigned char)sub[i];
+            int step = (c < 0x80U) ? 1 : ((c & 0xE0U) == 0xC0U) ? 2 : ((c & 0xF0U) == 0xE0U) ? 3 : 4;
+
+            i += step;
+            nseq++;
+        }
         lm_font(g, LM_FONT_TINY);
-        int k = (int)(lm_clamp01((t - 1.20f) / 0.55f) * (float)(sizeof(SUB) - 1));
-        char buf[sizeof(SUB)];
-        memcpy(buf, SUB, (size_t)k);
-        buf[k] = 0;
-        float sx = RIGHT_CX - (float)lm_text_w(g, SUB) * 0.5f;
+        reveal = (int)(lm_clamp01((t - 1.20f) / 0.55f) * (float)nseq);
+        for (int i = 0; i < reveal; i++)
+        {
+            unsigned char c = (unsigned char)sub[blen];
+            int step = (c < 0x80U) ? 1 : ((c & 0xE0U) == 0xC0U) ? 2 : ((c & 0xF0U) == 0xE0U) ? 3 : 4;
+
+            if ((blen + step) >= (int)sizeof(buf))
+            {
+                break;
+            }
+            blen += step;
+        }
+        memcpy(buf, sub, (size_t)blen);
+        buf[blen] = '\0';
+        float sx = RIGHT_CX - (float)lm_text_w(g, sub) * 0.5f;
         float sy = ly + 12.f;
         int ex = lm_text(g, sx, sy, buf);
-        if (((k < (int)sizeof(SUB) - 1) || ((int)(t * 4.f) % 2 == 0)) && t < 2.75f)
+        if (((reveal < nseq) || ((int)(t * 4.f) % 2 == 0)) && t < 2.75f)
         {
             lm_box(g, (float)ex, sy, 4.f, (float)lm_font_h(g));
         }

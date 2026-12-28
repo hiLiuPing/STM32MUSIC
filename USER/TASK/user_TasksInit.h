@@ -30,6 +30,8 @@ extern QueueHandle_t storage_resp_queue;/* StorageTask -> UI（storage_resp_t）
 extern QueueHandle_t audio_cmd_queue;   /* MusicManager -> AudioTask（audio_cmd_t） */
 extern QueueHandle_t music_evt_queue;   /* AudioTask/StorageTask -> MusicManager（music_event_t） */
 extern QueueHandle_t music_cmd_queue;   /* KeyManllegeTask/上层 -> MusicTask（MusicCtrlCmd） */
+extern QueueHandle_t font_req_queue;    /* UI -> StorageTask 外置字库字形请求（font_req_t） */
+extern QueueHandle_t font_resp_queue;   /* StorageTask -> UI 外置字库字形响应（font_resp_t） */
 
 /* 任务句柄 */
 extern TaskHandle_t HardwareInitTaskHandle;

@@ -19,8 +19,20 @@
 #include "music_event.h"
 #include "music_library.h"
 #include "audio_ring_buffer.h"
+#include "font_service.h"
+#include "mp3_probe_app.h"
+#include "lyric_app.h"
 
 #define STORAGE_IO_CHUNK   512U
+
+/* 外置字库（SD 卡 font/heiti_1_12.bin、heiti_1_16.bin，1bpp 扁平数组） */
+#define FONT_GLYPH_TOTAL   21173U
+#define FONT_RNG_ASCII     96U
+#define FONT_RNG_CJK       20902U
+#define FONT_RNG_FULL      96U
+#define FONT_RNG_DEG       15U
+#define FONT_RNG_PUNCT     64U
+#define FONT_CLMT_WORDS    32U
 
 /* ================================================================ 内部状态 */
 static FIL s_stream_file;
@@ -41,6 +53,13 @@ static storage_resp_t s_api_resp;
 static FILINFO s_fno;
 static music_event_t s_evt;
 
+/* 字库文件状态（FIL/缓冲区必须在 SRAM 且字对齐：FatFs 直接扇区读走 SDIO DMA） */
+static FIL s_font_file[FONT_SIZE_COUNT];
+static uint8_t s_font_state[FONT_SIZE_COUNT];   /* 0 未尝试 / 1 已打开 / 2 不可用 */
+static uint32_t s_font_size[FONT_SIZE_COUNT];
+static DWORD s_font_clmt[FONT_SIZE_COUNT][FONT_CLMT_WORDS];
+static uint8_t s_font_io[FONT_GLYPH_MAX_BYTES] __attribute__((aligned(4)));
+
 /* ================================================================ 工具 */
 static void post_event(uint8_t type, uint32_t session, uint32_t track_id,
                        uint32_t value, uint32_t aux, const char *title)
@@ -57,7 +76,11 @@ static void post_event(uint8_t type, uint32_t session, uint32_t track_id,
     s_evt.aux = aux;
     if (title != NULL)
     {
-        snprintf(s_evt.title, sizeof(s_evt.title), "%s", title);
+        /* FatFs 文件名为 OEM/GBK 编码，UI 文本层按 UTF-8 解码：
+         * 先按完整字符转成 UTF-8 再放入事件，否则中文歌名不显示。 */
+        char u8[MUSIC_TITLE_MAX];
+        (void)LyricApp_Utf8FromOem(title, u8, sizeof(u8));
+        snprintf(s_evt.title, sizeof(s_evt.title), "%s", u8);
     }
     if (xQueueSend(music_evt_queue, &s_evt, pdMS_TO_TICKS(5U)) == pdTRUE)
     {
@@ -296,6 +319,267 @@ static void handle_fb_delete(void)
     send_resp();
 }
 
+/* ================================================================ 外置字库 */
+static uint8_t font_px_of(uint8_t size_id)
+{
+    return (size_id == (uint8_t)FONT_SIZE_12) ? 12U : 16U;
+}
+
+/* 码点归一化：对齐参考工程 music_blu_ai（空白统一、弯引号/破折号转字库已收录的全角形式）。
+ * 字库本身已含《》(0x300A/0x300B)、全角标点，故无需像参考工程那样替换成 ＜＞。 */
+static uint32_t font_normalize_cp(uint32_t cp)
+{
+    switch (cp)
+    {
+    case 0x0009U:
+    case 0x000AU:
+    case 0x000DU:
+        return 0x0020U;
+    case 0x2018U:   /* ‘ */
+    case 0x2019U:   /* ’ */
+        return 0xFF07U;     /* ＇ */
+    case 0x201CU:   /* “ */
+    case 0x201DU:   /* ” */
+        return 0xFF02U;     /* ＂ */
+    case 0x2013U:   /* – */
+    case 0x2014U:   /* — */
+        return 0xFF0DU;     /* － */
+    case 0x2026U:   /* … */
+        return 0xFF0EU;     /* ． */
+    default:
+        return cp;
+    }
+}
+
+/* Unicode 码点 -> 字库扁平索引（顺序与 music_blu_ai / 字库生成器一致：
+ * ASCII(0x20-0x7F) -> CJK(0x4E00-0x9FA5) -> 全角(0xFF01-0xFF60)
+ * -> 符号(0x00B0-0x00BE) -> CJK 标点(0x3000-0x303F)，共 21173 字形）。
+ * 未收录码点回退到 '?' 字形，避免整字空白。 */
+static int font_index_of(uint32_t cp)
+{
+    cp = font_normalize_cp(cp);
+    if ((cp >= 0x20U) && (cp <= 0x7FU))
+    {
+        return (int)(cp - 0x20U);
+    }
+    if ((cp >= 0x4E00U) && (cp <= 0x9FA5U))
+    {
+        return (int)(cp - 0x4E00U) + (int)FONT_RNG_ASCII;
+    }
+    if ((cp >= 0xFF01U) && (cp <= 0xFF60U))
+    {
+        return (int)(cp - 0xFF01U) + (int)(FONT_RNG_ASCII + FONT_RNG_CJK);
+    }
+    if ((cp >= 0x00B0U) && (cp <= 0x00BEU))
+    {
+        return (int)(cp - 0x00B0U) + (int)(FONT_RNG_ASCII + FONT_RNG_CJK + FONT_RNG_FULL);
+    }
+    if ((cp >= 0x3000U) && (cp <= 0x303FU))
+    {
+        return (int)(cp - 0x3000U) + (int)(FONT_RNG_ASCII + FONT_RNG_CJK + FONT_RNG_FULL + FONT_RNG_DEG);
+    }
+    return (int)('?' - 0x20U);
+}
+
+/* 备用：在目录中查找大小与字库一致的 .bin（命名/大小写不同时兜底） */
+static bool font_scan_dir(uint8_t size_id, const char *dir, char *out, size_t out_n)
+{
+    DIR dj;
+    FRESULT fr;
+    uint8_t px = font_px_of(size_id);
+    uint32_t bytes = (((uint32_t)px * (uint32_t)px) + 7U) / 8U;
+    uint32_t want = FONT_GLYPH_TOTAL * bytes;
+    bool found = false;
+
+    fr = f_opendir(&dj, dir);
+    if (fr != FR_OK)
+    {
+        return false;
+    }
+    while (!found)
+    {
+        fr = f_readdir(&dj, &s_fno);
+        if ((fr != FR_OK) || (s_fno.fname[0] == '\0'))
+        {
+            break;
+        }
+        if ((s_fno.fattrib & AM_DIR) != 0U)
+        {
+            continue;
+        }
+        if ((uint32_t)s_fno.fsize != want)
+        {
+            continue;
+        }
+        size_t dl = strlen(dir);
+        if ((dl > 0U) && (dir[dl - 1U] == '/'))
+        {
+            snprintf(out, out_n, "%s%s", dir, s_fno.fname);
+        }
+        else
+        {
+            snprintf(out, out_n, "%s/%s", dir, s_fno.fname);
+        }
+        found = true;
+    }
+    (void)f_closedir(&dj);
+    return found;
+}
+
+static bool font_open(uint8_t size_id)
+{
+    char dir[24];
+    char path[80];
+    uint8_t px = font_px_of(size_id);
+    FRESULT fr;
+
+    if (s_font_state[size_id] == 1U)
+    {
+        return true;
+    }
+    if ((s_font_state[size_id] == 2U) || s_suspended)
+    {
+        return false;
+    }
+
+    snprintf(path, sizeof(path), "%sfont/heiti_1_%u.bin", SDPath, (unsigned)px);
+    fr = f_open(&s_font_file[size_id], path, FA_READ);
+    if (fr != FR_OK)
+    {
+        snprintf(dir, sizeof(dir), "%sfont", SDPath);
+        if (font_scan_dir(size_id, dir, path, sizeof(path)))
+        {
+            fr = f_open(&s_font_file[size_id], path, FA_READ);
+        }
+    }
+    if (fr != FR_OK)
+    {
+        /* 兜底：字库直接放在 SD 根目录（参考工程约定 /heiti_1_16.bin） */
+        snprintf(path, sizeof(path), "%sheiti_1_%u.bin", SDPath, (unsigned)px);
+        fr = f_open(&s_font_file[size_id], path, FA_READ);
+        if (fr != FR_OK)
+        {
+            if (font_scan_dir(size_id, SDPath, path, sizeof(path)))
+            {
+                fr = f_open(&s_font_file[size_id], path, FA_READ);
+            }
+        }
+    }
+    if (fr != FR_OK)
+    {
+        s_font_state[size_id] = 2U;
+        log_printf("[FONT] font%u not found fr=%d\r\n", (unsigned)px, (int)fr);
+        return false;
+    }
+
+    s_font_size[size_id] = (uint32_t)f_size(&s_font_file[size_id]);
+    s_font_file[size_id].cltbl = s_font_clmt[size_id];
+    s_font_clmt[size_id][0] = (DWORD)FONT_CLMT_WORDS;
+    if (f_lseek(&s_font_file[size_id], CREATE_LINKMAP) != FR_OK)
+    {
+        s_font_file[size_id].cltbl = NULL;      /* 建立快速定位表失败则退回普通寻址 */
+    }
+    s_font_state[size_id] = 1U;
+    {
+        uint32_t bytes = (((uint32_t)px * (uint32_t)px) + 7U) / 8U;
+        uint32_t want = FONT_GLYPH_TOTAL * bytes;
+        if (s_font_size[size_id] == want)
+        {
+            log_printf("[FONT] %u px open ok: %s size=%lu (%lu glyphs)\r\n", (unsigned)px, path,
+                       (unsigned long)s_font_size[size_id], (unsigned long)FONT_GLYPH_TOTAL);
+        }
+        else
+        {
+            log_printf("[FONT] WARN %u px %s size=%lu want=%lu\r\n", (unsigned)px, path,
+                       (unsigned long)s_font_size[size_id], (unsigned long)want);
+        }
+    }
+    return true;
+}
+
+static void font_close_all(void)
+{
+    uint8_t i;
+
+    for (i = 0U; i < (uint8_t)FONT_SIZE_COUNT; i++)
+    {
+        if (s_font_state[i] == 1U)
+        {
+            (void)f_close(&s_font_file[i]);
+            s_font_file[i].cltbl = NULL;
+        }
+        s_font_state[i] = 0U;
+        s_font_size[i] = 0U;
+    }
+}
+
+static void handle_font_req(const font_req_t *req)
+{
+    font_resp_t resp;
+    uint8_t size_id = req->size_id;
+    int status = 0;
+
+    memset(&resp, 0, sizeof(resp));
+    resp.size_id = size_id;
+    resp.cp = req->cp;
+    resp.px = (size_id < (uint8_t)FONT_SIZE_COUNT) ? font_px_of(size_id) : 0U;
+
+    if (size_id >= (uint8_t)FONT_SIZE_COUNT)
+    {
+        status = -2;
+    }
+    else if (s_suspended)
+    {
+        status = -9;
+    }
+    else
+    {
+        int idx = font_index_of(req->cp);
+        uint32_t bytes = (((uint32_t)resp.px * (uint32_t)resp.px) + 7U) / 8U;
+
+        if (idx < 0)
+        {
+            status = -2;
+        }
+        else if (!font_open(size_id))
+        {
+            status = -1;
+        }
+        else
+        {
+            uint32_t off = (uint32_t)idx * bytes;
+            UINT br = 0U;
+
+            if ((off + bytes) > s_font_size[size_id])
+            {
+                status = -2;
+            }
+            else if (f_lseek(&s_font_file[size_id], (FSIZE_t)off) != FR_OK)
+            {
+                status = -3;
+            }
+            else if ((f_read(&s_font_file[size_id], s_font_io, (UINT)bytes, &br) != FR_OK) ||
+                     (br != (UINT)bytes))
+            {
+                status = -4;
+            }
+            else
+            {
+                memcpy(resp.bitmap, s_font_io, (size_t)bytes);
+            }
+        }
+    }
+    resp.status = (int8_t)status;
+    if ((font_resp_queue != NULL) &&
+        (xQueueSend(font_resp_queue, &resp, pdMS_TO_TICKS(50U)) == pdTRUE))
+    {
+        if (UITaskHandle != NULL)
+        {
+            (void)xTaskNotify(UITaskHandle, UI_NOTIFY_FONT_EVT, eSetBits);
+        }
+    }
+}
+
 /* ================================================================ MP3 流打开 */
 static void handle_stream_play(void)
 {
@@ -308,8 +592,12 @@ static void handle_stream_play(void)
     const char *slash;
     uint8_t id3[10];
     UINT br = 0U;
+    uint32_t start_off = 0U;
+    uint32_t duration_ms = 0U;
+    uint32_t audio_off = 0U;
 
     stream_close();
+    LyricApp_Reset();
     AudioRing_Begin(session);
     audio_log_printf("[RING] begin s=%lu\r\n", (unsigned long)session);
     s_stream_session = session;
@@ -340,26 +628,30 @@ static void handle_stream_play(void)
                             ((uint32_t)(id3[9] & 0x7FU));
         if (tag_size + 10U < file_size)
         {
-            (void)f_lseek(&s_stream_file, (FSIZE_t)(tag_size + 10U));
-        }
-        else
-        {
-            (void)f_lseek(&s_stream_file, 0);
+            start_off = tag_size + 10U;
         }
     }
-    else
+
+    /* 探测首个 MPEG 帧：解析总时长（Xing/VBRI 或 CBR 估算），并把文件指针定位到音频帧 */
+    if (Mp3Probe_Analyze(&s_stream_file, file_size, start_off, &duration_ms, &audio_off) != 0)
     {
-        (void)f_lseek(&s_stream_file, 0);
+        duration_ms = 0U;
+        audio_off = start_off;
     }
+    (void)f_lseek(&s_stream_file, (FSIZE_t)audio_off);
+
+    /* 加载同目录同名 .lrc 歌词（必须在 TRACK_LOADED 之前完成，UI 侧只读内存表） */
+    (void)LyricApp_Load(path, session);
 
     s_stream_eof = false;
     s_stream_open = true;
 
     slash = strrchr(path, '/');
     title = (slash != NULL) ? (slash + 1) : path;
-    post_event((uint8_t)MUSIC_EVT_TRACK_LOADED, session, track_id, file_size, 0U, title);
-    audio_log_printf("[STORAGE] stream open id=%lu size=%lu %s\r\n",
-                     (unsigned long)s_cmd.arg32, (unsigned long)file_size, path);
+    post_event((uint8_t)MUSIC_EVT_TRACK_LOADED, session, track_id, duration_ms, file_size, title);
+    audio_log_printf("[STORAGE] stream open id=%lu size=%lu dur=%lums off=%lu %s\r\n",
+                     (unsigned long)s_cmd.arg32, (unsigned long)file_size,
+                     (unsigned long)duration_ms, (unsigned long)audio_off, path);
 }
 
 /* ================================================================ 命令分发 */
@@ -409,6 +701,7 @@ static void storage_process_cmd(void)
 
     case STORAGE_CMD_STREAM_STOP:
         stream_close();
+        LyricApp_Reset();
         break;
 
     case STORAGE_CMD_REBUILD_DB:
@@ -434,6 +727,8 @@ static void storage_process_cmd(void)
 
     case STORAGE_CMD_SUSPEND:
         stream_close();
+        font_close_all();           /* 卸卷前关闭字库文件 */
+        LyricApp_Reset();
         s_suspended = true;
         memset(&s_resp, 0, sizeof(s_resp));
         s_resp.req = (uint8_t)STORAGE_CMD_SUSPEND;
@@ -551,6 +846,7 @@ void StorageTask(void *argument)
 
     User_Tasks_WaitForHardwareReady();
 
+    LyricApp_Init();
     MusicLibrary_Init();
     rc = MusicLibrary_LoadInfo();
     if (rc == 0)
@@ -586,6 +882,17 @@ void StorageTask(void *argument)
         {
             storage_process_cmd();
             continue;
+        }
+
+        /* 优先级 3：外置字库字形请求（UI 渲染中文时异步发起，不抢占播放读流） */
+        if (font_req_queue != NULL)
+        {
+            font_req_t freq;
+
+            while (xQueueReceive(font_req_queue, &freq, 0U) == pdTRUE)
+            {
+                handle_font_req(&freq);
+            }
         }
 
         /* 若填充后仍有空位（例如被中断后恢复），立即继续填，不进入等待 */

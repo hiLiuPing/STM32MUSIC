@@ -9,13 +9,15 @@
 #include <string.h>
 
 #include "apps.h"
+#include "app_i18n.h"
 #include "file_browser.h"
 #include "lm_fonts.h"
 #include "lm_math.h"
 #include "lm_overlay.h"
 #include "lm_widgets.h"
+#include "lyric_app.h"
 
-#define ROW_H     17.f
+#define ROW_H     21.f
 #define TOP_Y     34.f
 #define VIS       6
 
@@ -26,6 +28,7 @@ typedef struct
     bool opened;
     lm_spring_t cur, trail, scroll, press;
     lm_marquee_t path;
+    char path_shown[FB_PATH_MAX];     /* 路径显示用 UTF-8（fb.path 仍为 OEM 供 FatFs 使用） */
     const lm_spring_t *probe_s;
     const char *probe_l;
 } files_t;
@@ -68,7 +71,8 @@ static void anim_sync(files_t *f, bool snap)
 
 static void path_marquee_reset(files_t *f)
 {
-    lm_marquee_init(&f->path, LM_FONT_TINY, f->fb.path, (float)LM_W - 20.f);
+    (void)LyricApp_Utf8FromOem(f->fb.path, f->path_shown, sizeof(f->path_shown));
+    lm_marquee_init(&f->path, LM_FONT_TINY, f->path_shown, (float)LM_W - 68.f);
 }
 
 static void files_enter(lm_page_t *p)
@@ -118,9 +122,25 @@ static void open_delete_dialog(files_t *f, const fb_entry_t *ent)
     lm_ui_t *ui = f->base.ui;
     float ry = TOP_Y + ((float)f->fb.sel - (float)f->fb.top) * ROW_H;
     lm_dialog_desc_t d;
+    char nm[STORAGE_NAME_MAX];
 
-    snprintf(s_del_msg, sizeof(s_del_msg), "Delete %s \"%.28s\"?",
-             ent->is_dir ? "folder" : "file", ent->name);
+    (void)LyricApp_Utf8FromOem(ent->name, nm, sizeof(nm));
+    /* 消息里 %.28s 按字节截断可能落在多字节字符中间：先按 UTF-8 字符边界截短 */
+    {
+        size_t n = strlen(nm);
+        if (n > 27U)
+        {
+            n = 27U;
+            while ((n > 0U) && ((((uint8_t)nm[n]) & 0xC0U) == 0x80U))
+            {
+                n--;
+            }
+            nm[n] = '\0';
+        }
+    }
+    snprintf(s_del_msg, sizeof(s_del_msg),
+             app_i18n(ent->is_dir ? "Delete folder \"%.28s\"?" : "Delete file \"%.28s\"?"),
+             nm);
     memset(&d, 0, sizeof(d));
     d.title = ent->is_dir ? "Delete folder" : "Delete file";
     d.message = s_del_msg;
@@ -250,6 +270,14 @@ static void files_render(lm_page_t *p, lm_gfx_t *g)
     /* 路径栏（超长自动滚动） */
     lm_gfx_clip_push(g, 8.f, 14.f, (float)LM_W - 16.f, 12.f);
     lm_marquee_draw(&f->path, g, 8.f, 15.f);
+    if (f->opened && c->valid)
+    {
+        char page_txt[16];
+        lm_font(g, LM_FONT_TINY);
+        snprintf(page_txt, sizeof(page_txt), "%u/%u", (unsigned)(f->fb.sel + 1U),
+                 (unsigned)c->count);
+        lm_text_right(g, (float)LM_W - 8.f, 15.f, page_txt);
+    }
     lm_gfx_clip_pop(g);
     lm_dotted_hline(g, 0.f, 30.f, (float)LM_W, 3);
 
@@ -271,7 +299,7 @@ static void files_render(lm_page_t *p, lm_gfx_t *g)
         float sc = f->scroll.value;
         uint32_t i;
 
-        lm_gfx_clip_push(g, 0.f, TOP_Y - 2.f, (float)LM_W, 105.f);
+        lm_gfx_clip_push(g, 0.f, TOP_Y - 2.f, (float)LM_W, ROW_H * (float)VIS + 2.f);
         for (i = 0U; i < (uint32_t)c->count; i++)
         {
             const fb_entry_t *ent = &c->entries[i];
@@ -280,7 +308,7 @@ static void files_render(lm_page_t *p, lm_gfx_t *g)
             float dx;
             char sz[12];
 
-            if (ry < TOP_Y - ROW_H || ry > TOP_Y + 105.f)
+            if (ry < TOP_Y - ROW_H || ry > TOP_Y + ROW_H * (float)VIS)
             {
                 continue;
             }
@@ -292,14 +320,18 @@ static void files_render(lm_page_t *p, lm_gfx_t *g)
             draw_entry_icon(g, ent, 15.f, ry + ROW_H * 0.5f);
             lm_gfx_clip_push(g, 24.f, ry, (float)LM_W - 24.f - 50.f, ROW_H);
             lm_font(g, LM_FONT_UI);
-            lm_text(g, 27.f, ry + 1.f, ent->name);
+            {
+                char nm[STORAGE_NAME_MAX];
+                (void)LyricApp_Utf8FromOem(ent->name, nm, sizeof(nm));
+                lm_text(g, 27.f, ry + (ROW_H - 15.f) * 0.5f, nm);
+            }
             lm_gfx_clip_pop(g);
 
             if (!ent->is_dir)
             {
                 fmt_size(ent->size, sz, sizeof(sz));
                 lm_font(g, LM_FONT_TINY);
-                lm_text_right(g, (float)LM_W - 14.f, ry + 4.f, sz);
+                lm_text_right(g, (float)LM_W - 14.f, ry + (ROW_H - 10.f) * 0.5f, sz);
             }
 
             lm_gfx_off_pop(g);
@@ -326,18 +358,9 @@ static void files_render(lm_page_t *p, lm_gfx_t *g)
             float pages = (float)f->fb.page + (c->has_more ? 2.f : 1.f);
             float total = pages * (float)FB_PAGE_SIZE;
             float pos = (float)f->fb.page * (float)FB_PAGE_SIZE + (float)f->fb.top;
-            lm_draw_scrollbar(g, (float)LM_W - 6.f, TOP_Y + 2.f, 98.f, pos, (float)VIS, total);
+            lm_draw_scrollbar(g, (float)LM_W - 6.f, TOP_Y + 2.f, ROW_H * (float)VIS - 4.f, pos, (float)VIS, total);
         }
 
-        /* 底部提示 */
-        lm_font(g, LM_FONT_TINY);
-        lm_text(g, 8.f, 148.f, "OK:open/del  BACK:up");
-        {
-            char page_txt[16];
-            snprintf(page_txt, sizeof(page_txt), "%u/%u", (unsigned)(f->fb.sel + 1U),
-                     (unsigned)c->count);
-            lm_text_right(g, (float)LM_W - 8.f, 148.f, page_txt);
-        }
     }
 }
 

@@ -42,6 +42,11 @@ void RTC_ReadToBuffer(void);
 void Buffer_Swap(void);
 void Time_Format(char *out);
 
+/* 设置 RTC 日历时间（年 2000~2099，月日时分秒范围校验），内部计算星期。
+ * 返回 0 成功，负值失败。 */
+int RTC_SetDateTime(uint16_t year, uint8_t month, uint8_t day,
+                    uint8_t hour, uint8_t minute, uint8_t second);
+
 /* 原始输入事件。 */
 typedef enum {
     MSG_TILT_NONE = 0,

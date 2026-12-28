@@ -17,7 +17,7 @@
 #include <stdbool.h>
 
 #define MUSIC_MAX_TRACKS   512U
-#define MUSIC_TITLE_LEN    48
+#define MUSIC_TITLE_LEN    64
 
 typedef enum
 {
@@ -40,6 +40,7 @@ typedef struct
     char title[MUSIC_TITLE_LEN];
     uint32_t duration_ms;
     uint32_t position_ms;
+    uint32_t file_size;         /* 当前曲目文件字节数（估时兜底用） */
     uint32_t current_index;
     uint32_t playlist_count;
     uint32_t song_id;

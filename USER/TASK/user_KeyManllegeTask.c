@@ -186,6 +186,9 @@ void KeyManllegeTask(void *argument)
             continue;
         }
 
+        /* 任意按键操作（含息屏唤醒键）都刷新定时关机倒计时 */
+        Lumen_TimerOff_Activity();
+
         /* 息屏/变暗/亮屏过渡期间：任意按键先用于点亮屏幕，本次事件只送 UI
          * 由 LUMEN 消费为唤醒，不触发蓝牙音乐控制或 LED 等业务分发。 */
         if (!Lumen_IsDisplayAwake())

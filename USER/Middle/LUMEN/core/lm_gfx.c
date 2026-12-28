@@ -428,6 +428,55 @@ void lm_dotted_vline(lm_gfx_t *g, float x, float y, float h, int step)
 }
 
 /* ---------------------------------------------------------------- text */
+static const lm_text_ext_t *s_ext;
+static const char *(*s_tr)(const char *s);
+
+void lm_gfx_set_ext_text(const lm_text_ext_t *ext) { s_ext = ext; }
+void lm_gfx_set_translator(const char *(*fn)(const char *s)) { s_tr = fn; }
+const char *lm_translate(const char *s) { return (s_tr && s) ? s_tr(s) : s; }
+
+/* Decode one UTF-8 sequence; invalid bytes map to U+FFFD and advance 1. */
+static size_t utf8_decode(const char *s, uint32_t *out)
+{
+    const uint8_t *p = (const uint8_t *)s;
+    uint32_t cp;
+    int n;
+    int i;
+
+    if (p[0] < 0x80U) { *out = p[0]; return 1U; }
+    if ((p[0] & 0xE0U) == 0xC0U) { n = 1; cp = p[0] & 0x1FU; }
+    else if ((p[0] & 0xF0U) == 0xE0U) { n = 2; cp = p[0] & 0x0FU; }
+    else if ((p[0] & 0xF8U) == 0xF0U) { n = 3; cp = p[0] & 0x07U; }
+    else { *out = 0xFFFDU; return 1U; }
+    for (i = 1; i <= n; i++) {
+        if ((p[i] & 0xC0U) != 0x80U) { *out = 0xFFFDU; return 1U; }
+        cp = (cp << 6) | (p[i] & 0x3FU);
+    }
+    *out = cp;
+    return (size_t)(n + 1);
+}
+
+void lm_bitmap_1bpp(lm_gfx_t *g, float x, float y, int w, int h, const uint8_t *bits)
+{
+    if (!bits || w <= 0 || h <= 0) return;
+    int X = lm_roundi(x) + g->ox, Y = lm_roundi(y) + g->oy;
+    for (int row = 0; row < h; row++) {
+        int run = -1;
+        for (int col = 0; col <= w; col++) {
+            bool on = false;
+            if (col < w) {
+                int b = row * w + col;
+                on = ((bits[b >> 3] >> (7 - (b & 7))) & 1U) != 0U;
+            }
+            if (on && run < 0) run = col;
+            if (!on && run >= 0) {
+                span(g, X + run, X + col, Y + row);
+                run = -1;
+            }
+        }
+    }
+}
+
 void lm_font(lm_gfx_t *g, const uint8_t *font)
 {
     u8g2_SetFont(&g->u8g2, font);
@@ -437,17 +486,41 @@ void lm_font(lm_gfx_t *g, const uint8_t *font)
 int lm_text(lm_gfx_t *g, float x, float y, const char *s)
 {
     int lx = lm_roundi(x), ly = lm_roundi(y);
-    int sx = lx + g->ox, sy = ly + g->oy;
+    s = lm_translate(s);
+    if (s == NULL) return lx;
     u8g2_SetDrawColor(&g->u8g2, 1);
-    /* 16-bit u8g2 coordinates wrap; its clipper handles "negative" starts */
-    u8g2_uint_t w = u8g2_DrawStr(&g->u8g2, (u8g2_uint_t)(int16_t)sx, (u8g2_uint_t)(int16_t)sy, s);
-    return lx + (int)w;
+    while (*s != '\0') {
+        uint32_t cp;
+        size_t n = utf8_decode(s, &cp);
+        if (cp < 0x80U) {
+            /* 16-bit u8g2 coordinates wrap; its clipper handles negative starts */
+            u8g2_DrawGlyph(&g->u8g2, (u8g2_uint_t)(int16_t)(lx + g->ox),
+                           (u8g2_uint_t)(int16_t)(ly + g->oy), (uint16_t)cp);
+            lx += (int)u8g2_GetGlyphWidth(&g->u8g2, (uint16_t)cp);
+        } else if (s_ext != NULL) {
+            if (s_ext->draw != NULL) s_ext->draw(g, (float)lx, (float)ly, cp);
+            if (s_ext->width != NULL) lx += s_ext->width(g, cp);
+        }
+        s += n;
+    }
+    return lx;
 }
 
 int lm_text_w(lm_gfx_t *g, const char *s)
 {
     int w = 0;
-    for (; *s; s++) w += lm_char_w(g, *s);
+    s = lm_translate(s);
+    if (s == NULL) return 0;
+    while (*s != '\0') {
+        uint32_t cp;
+        size_t n = utf8_decode(s, &cp);
+        if (cp < 0x80U) {
+            w += (int)u8g2_GetGlyphWidth(&g->u8g2, (uint16_t)cp);
+        } else if ((s_ext != NULL) && (s_ext->width != NULL)) {
+            w += s_ext->width(g, cp);
+        }
+        s += n;
+    }
     return w;
 }
 
@@ -463,7 +536,15 @@ int lm_text_right(lm_gfx_t *g, float rx, float y, const char *s)
     return lm_text(g, rx - (float)lm_text_w(g, s), y, s);
 }
 
-int lm_font_h(lm_gfx_t *g) { return u8g2_GetAscent(&g->u8g2) - u8g2_GetDescent(&g->u8g2); }
+int lm_font_h(lm_gfx_t *g)
+{
+    int h = u8g2_GetAscent(&g->u8g2) - u8g2_GetDescent(&g->u8g2);
+    if ((s_ext != NULL) && (s_ext->height != NULL)) {
+        int eh = s_ext->height(g);
+        if (eh > h) h = eh;
+    }
+    return h;
+}
 
 /* ---------------------------------------------------------------- buffers */
 static uint8_t col_mask(int xmod4, int a16)

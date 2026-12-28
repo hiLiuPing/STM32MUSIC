@@ -52,7 +52,7 @@ typedef struct {
     /* send pages (bit p = page p) of fb (LM_FB_BYTES, page format) to the
      * panel. May return before the transfer ends, so it must copy what it
      * needs; fb is overwritten by the next frame. NULL: nothing is shown. */
-    void     (*flush)(void *ctx, const uint8_t *fb, uint8_t pages);
+    void     (*flush)(void *ctx, const uint8_t *fb, uint32_t pages);
     void     (*set_contrast)(void *ctx, uint8_t level);  /* optional, 0..255 */
     void     (*set_power)(void *ctx, bool on);           /* optional, panel on/off */
     uint8_t  key_layout;                            /* lm_layout_t, 0 = 4 keys */
@@ -167,9 +167,9 @@ struct lm_ui {
     float    haptic_t;      /* ui->time of last haptic pulse      */
     lm_datetime_t clock_base;   /* used when the port has no RTC  */
 
-    /* scratch buffers for transitions / scaled overlays */
+    /* 单块临时缓冲：用于页面转场（先渲染背景页→合成，再渲染前景页→合成）、
+     * 缩放弹窗和开机/关机 CRT 效果，不再需要第二块 buf_b。 */
     uint8_t buf_a[LM_FB_BYTES];
-    uint8_t buf_b[LM_FB_BYTES];
 };
 
 /* ---- lifecycle ------------------------------------------------------ */

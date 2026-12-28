@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "apps.h"
+#include "app_i18n.h"
 #include "lm_fonts.h"
 #include "lm_math.h"
 #include "lm_menu.h"
@@ -13,6 +14,7 @@
 #include "music_manager.h"
 #include "music_fft_app.h"
 #include "audio_source_app.h"
+#include "lyric_app.h"
 #include "log.h"
 
 enum { NB = MUSIC_FFT_BAR_COUNT };
@@ -337,8 +339,9 @@ static void ms_render(lm_overlay_t *o, lm_gfx_t *g)
 
         if (i == MS_ROW_SOURCE)
         {
-            lm_roll_draw(&s->val[0], g, px + MS_PW - 40.f - (float)lm_roll_width(&s->val[0], g), ry + 3.f);
-            lm_draw_toggle(g, px + MS_PW - 30.f, ry + (MS_ROW_H - 9.f) * 0.5f, s->sw.value, s->sw.vel);
+            /* 开关 30x16，垂直居中于 22px 行高；数值右对齐到开关左侧留 10px 间距 */
+            lm_roll_draw(&s->val[0], g, px + MS_PW - 54.f - (float)lm_roll_width(&s->val[0], g), ry + 3.f);
+            lm_draw_toggle(g, px + MS_PW - 44.f, ry + (MS_ROW_H - 16.f) * 0.5f, s->sw.value, s->sw.vel);
         }
         else if (i == MS_ROW_VOLUME)
         {
@@ -421,23 +424,78 @@ typedef struct
     lm_page_t base;
     MusicState_t st;
     char shown_title[MUSIC_TITLE_LEN];
+    char shown_lyric[LYRIC_LINE_BYTES];
     int dir;
     float angle, peaks[NB], peak_v[NB];
     lm_spring_t spin, morph, slide, flash[3], bars[NB];
     const lm_spring_t *probe_s;
     const char *probe_l;
     lm_marquee_t title;
+    lm_marquee_t lyric;
 } music_t;
 
-static const char *mode_text(uint8_t mode)
+/* 播放模式图标（与暂停键同尺寸，约 20px 高），绘于频谱条上方靠右 */
+static void mode_arrow(lm_gfx_t *g, float tip_x, float tip_y, float dx, float dy, float s)
+{
+    float bx = tip_x - dx * s;
+    float by = tip_y - dy * s;
+    float px = -dy * s * 0.62f;
+    float py = dx * s * 0.62f;
+    float tri[6] = { tip_x, tip_y, bx + px, by + py, bx - px, by - py };
+
+    lm_poly(g, tri, 3);
+}
+
+static void mode_order_icon(lm_gfx_t *g, float cx, float cy)
+{
+    for (int k = -1; k <= 1; k++)
+    {
+        float y = cy + (float)k * 6.f;
+        lm_box(g, cx - 9.f, y - 1.f, 2.2f, 2.2f);
+        lm_hline(g, cx - 5.f, y, 13.f);
+    }
+}
+
+static void mode_repeat_icon(lm_gfx_t *g, float cx, float cy)
+{
+    const float r = 8.f;
+    const float a_end = 0.55f + 5.55f;
+
+    lm_arc(g, cx, cy, r, 0.55f, a_end, 2.f);
+    mode_arrow(g, cx + lm_sinf(a_end) * r, cy - lm_cosf(a_end) * r,
+               lm_cosf(a_end), lm_sinf(a_end), 3.6f);
+}
+
+static void mode_shuffle_icon(lm_gfx_t *g, float cx, float cy)
+{
+    lm_line(g, cx - 8.f, cy - 4.5f, cx + 4.5f, cy + 4.f);
+    lm_line(g, cx - 8.f, cy + 4.5f, cx + 4.5f, cy - 4.f);
+    mode_arrow(g, cx + 8.f, cy + 6.6f, 0.8f, 0.6f, 4.2f);
+    mode_arrow(g, cx + 8.f, cy - 6.6f, 0.8f, -0.6f, 4.2f);
+}
+
+static void mode_icon(lm_gfx_t *g, uint8_t mode, float cx, float cy)
 {
     switch ((PlayMode_t)mode)
     {
-    case PLAY_MODE_REPEAT_ONE: return "REPEAT 1";
-    case PLAY_MODE_REPEAT_ALL: return "REPEAT ALL";
-    case PLAY_MODE_SHUFFLE:    return "SHUFFLE";
+    case PLAY_MODE_REPEAT_ONE:
+        mode_repeat_icon(g, cx, cy);
+        lm_font(g, LM_FONT_TINY);
+        lm_text_center(g, cx, cy - 5.f, "1");
+        break;
+
+    case PLAY_MODE_REPEAT_ALL:
+        mode_repeat_icon(g, cx, cy);
+        break;
+
+    case PLAY_MODE_SHUFFLE:
+        mode_shuffle_icon(g, cx, cy);
+        break;
+
     case PLAY_MODE_ORDER:
-    default:                   return "ORDER";
+    default:
+        mode_order_icon(g, cx, cy);
+        break;
     }
 }
 
@@ -470,6 +528,27 @@ static void sync_title(music_t *m)
     }
 }
 
+/* 歌名下一行的歌词：按当前播放位置从已加载的 LRC 内存表取当前行；
+ * 蓝牙输入 / 无歌词时清空。表由 StorageTask 在 TRACK_LOADED 之前填充，UI 只读。 */
+static void sync_lyric(music_t *m, bool bt)
+{
+    char buf[LYRIC_LINE_BYTES];
+    const char *t;
+
+    buf[0] = '\0';
+    if (!bt && (m->st.session_id != 0U) && LyricApp_HasLyric())
+    {
+        int changed = 0;
+        (void)LyricApp_Find(m->st.position_ms, buf, (int)sizeof(buf), &changed);
+    }
+    t = buf;
+    if (strcmp(m->shown_lyric, t) != 0)
+    {
+        snprintf(m->shown_lyric, sizeof(m->shown_lyric), "%s", t);
+        lm_marquee_set(&m->lyric, m->shown_lyric);
+    }
+}
+
 static void enter(lm_page_t *p)
 {
     music_t *m = (music_t *)p;
@@ -477,8 +556,10 @@ static void enter(lm_page_t *p)
     m->dir = 1;
     m->angle = 0;
     m->shown_title[0] = '\0';
+    m->shown_lyric[0] = '\0';
     MusicMgr_GetState(&m->st);
-    lm_marquee_init(&m->title, LM_FONT_UI, "Music", 224);
+    lm_marquee_init(&m->title, LM_FONT_UI, "Music", 228);
+    lm_marquee_init(&m->lyric, LM_FONT_UI, "", 228);
     sync_title(m);
 
     lm_spring_init(&m->spin, LM_MOTION_PLATTER, 0, 100);
@@ -506,8 +587,8 @@ static void volume_step(lm_ui_t *ui, int delta)
     lm_setting_set(ui, S_VOLUME, v);
     lm_haptic(ui);
     {
-        char msg[20];
-        snprintf(msg, sizeof(msg), "Volume %d%%", (int)v);
+        char msg[24];
+        snprintf(msg, sizeof(msg), "%s %d%%", app_i18n("Volume"), (int)v);
         lm_toast(ui, msg, LM_ICON_INFO);
     }
 }
@@ -587,6 +668,7 @@ static void update(lm_page_t *p, float dt)
 
     MusicMgr_GetState(&m->st);
     sync_title(m);
+    sync_lyric(m, bt);
     active = is_active(m);
 
     lm_spring_set(&m->spin, active ? 1.2f : 0.f);
@@ -598,6 +680,7 @@ static void update(lm_page_t *p, float dt)
     lm_spring_update(&m->morph, dt);
     lm_spring_update(&m->slide, dt);
     lm_marquee_update(&m->title, dt);
+    lm_marquee_update(&m->lyric, dt);
     for (int i = 0; i < 3; i++) lm_spring_update(&m->flash[i], dt);
 
     /* 频谱柱：直接读取 FFT 结果（MP3 解码 PCM 或蓝牙 I2S3 输入），
@@ -697,49 +780,56 @@ static void render(lm_page_t *p, lm_gfx_t *g)
     const float cx = 74, cy = 70, r = 44;
     bool bt = AudioSource_IsBt();
 
+    /* 顶部状态条：时间 / 温度 / 电池 */
+    app_status_bar(p->ui, g, 0.f);
+
     disc(m, g, cx, cy, r);
     skip(g, cx - 32, 140, -1, m->flash[0].value);
     play_pause(g, cx, 140, m->morph.value, m->flash[1].value);
     skip(g, cx + 32, 140, 1, m->flash[2].value);
 
+    /* 歌名（与歌词同字号：UI），左右切歌带滑动 */
     const float rx = 146;
     float sl = m->slide.value;
-    lm_gfx_clip_push(g, rx, 8, LM_W - rx - 8, 44);
+    lm_gfx_clip_push(g, rx, 3, LM_W - rx - 8, 17);
     lm_gfx_off_push(g, sl * 80.f * (float)m->dir, 0);
-    lm_marquee_draw(&m->title, g, rx, 10);
+    lm_marquee_draw(&m->title, g, rx, 5);
     lm_gfx_off_pop(g);
     lm_gfx_clip_pop(g);
 
-    /* 状态行：蓝牙输入 / 播放模式/序号 或 缓冲/错误提示 */
+    /* 歌词行（与歌名同字号 UI，下移留出间距，过长自动滚动） */
+    lm_marquee_draw(&m->lyric, g, rx, 28);
+
+    /* 状态行：蓝牙输入 / 错误 / 缓冲 / 无曲目（播放模式改为右上方图标） */
     lm_font(g, LM_FONT_TINY);
     {
-        char line[40];
+        const char *line = NULL;
         if (bt)
         {
-            snprintf(line, sizeof(line), "BLUETOOTH INPUT");
+            line = "BLUETOOTH INPUT";
         }
         else if (st->error)
         {
-            snprintf(line, sizeof(line), "PLAYBACK ERROR");
+            line = "PLAYBACK ERROR";
         }
         else if (st->buffering)
         {
-            snprintf(line, sizeof(line), "BUFFERING...");
+            line = "BUFFERING...";
         }
-        else if (st->playlist_count > 0U)
+        else if (st->playlist_count == 0U)
         {
-            snprintf(line, sizeof(line), "%s  %lu/%lu", mode_text(st->play_mode),
-                     (unsigned long)(st->current_index + 1U),
-                     (unsigned long)st->playlist_count);
+            line = "NO TRACKS - REBUILD INDEX";
         }
-        else
+        if (line != NULL)
         {
-            snprintf(line, sizeof(line), "NO TRACKS - REBUILD INDEX");
+            lm_gfx_clip_push(g, rx, 47, LM_W - rx - 10, 13);
+            lm_text(g, rx, 48, line);
+            lm_gfx_clip_pop(g);
         }
-        lm_gfx_clip_push(g, rx, 28, LM_W - rx - 10, 12);
-        lm_text(g, rx, 29, line);
-        lm_gfx_clip_pop(g);
     }
+
+    /* 播放模式图标：频谱条上方靠右，与暂停键同尺寸 */
+    mode_icon(g, st->play_mode, (float)LM_W - 24.f, 60.f);
 
     const float base = 122, maxh = 44;
     const float pitch = 7.f, bw = 5.f;
@@ -776,12 +866,22 @@ static void render(lm_page_t *p, lm_gfx_t *g)
         }
         else
         {
+            /* 左：已播放时长 */
             fmt_time(st->position_ms, b, sizeof(b));
             lm_text(g, rx, 150, b);
+            /* 中：当前第几首 / 总数 */
+            if (st->playlist_count > 0U)
+            {
+                char cnt[16];
+                snprintf(cnt, sizeof(cnt), "%lu/%lu",
+                         (unsigned long)(st->current_index + 1U),
+                         (unsigned long)st->playlist_count);
+                lm_text_center(g, rx + ((float)LM_W - 12.f - rx) * 0.5f, 150, cnt);
+            }
+            /* 右：歌曲总时长（未就绪时显示 --:--） */
             if (st->duration_ms > 0U)
             {
-                uint32_t rem = (st->duration_ms > st->position_ms) ? (st->duration_ms - st->position_ms) : 0U;
-                fmt_time(rem, b, sizeof(b));
+                fmt_time(st->duration_ms, b, sizeof(b));
             }
             else
             {

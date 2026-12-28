@@ -192,63 +192,100 @@ static void tr_begin(lm_ui_t *ui, lm_tr_kind_t kind, lm_page_t *old_p, lm_page_t
     drive_init(&t->d, kind, forward);
 }
 
-/* Strategy: each kind composes old (a) and new (b) into the screen. */
-static void compose_slide(lm_transition_t *t, float e, uint8_t *out, uint8_t *a, uint8_t *b)
+/*
+ * 转场合成改为“两段式”，只使用 screen + buf_a 两块显存：
+ *   phase 0: 把背景/底层页面渲染到 buf_a，再把它合成进 screen；
+ *   phase 1: 复用同一块 buf_a 渲染前景/顶层页面，再合成/覆盖到 screen。
+ * 这样旧页与新页不需要同时驻留，省掉一块 8064 B 的临时显存。
+ */
+static void compose_slide(lm_transition_t *t, float e, uint8_t *out, const uint8_t *src, int phase)
 {
-    uint8_t *under, *over;
-    float ux, ox, uf;
-    if (t->forward) { under = a; over = b; ux = -40.f * e; ox = LM_W * (1 - e); uf = 1 - 0.75f * e; }
-    else            { under = b; over = a; ux = -40.f * (1 - e); ox = LM_W * e; uf = 0.25f + 0.75f * e; }
-    memset(out, 0, LM_FB_BYTES);
-    lm_buf_blit(out, under, lm_roundi(ux), 0, uf);
+    if (phase == 0) {
+        /* 底层页面：左移 40px 并随进度淡出 */
+        float ux, uf;
+        if (t->forward) { ux = -40.f * e; uf = 1 - 0.75f * e; }
+        else            { ux = -40.f * (1 - e); uf = 0.25f + 0.75f * e; }
+        memset(out, 0, LM_FB_BYTES);
+        lm_buf_blit(out, src, lm_roundi(ux), 0, uf);
+        return;
+    }
+    /* 顶层页面：不透明滑入，覆盖底层 */
+    float ox = t->forward ? LM_W * (1 - e) : LM_W * e;
     int oxi = lm_roundi(ox);
-    for (int p = 0; p < LM_PAGES; p++)                 /* the incoming sheet is opaque */
+    for (int p = 0; p < LM_PAGES; p++)
         for (int x = lm_maxi(0, oxi); x < LM_W; x++) out[p * LM_W + x] = 0;
-    lm_buf_blit(out, over, oxi, 0, 1.f);
+    lm_buf_blit(out, src, oxi, 0, 1.f);
     if (oxi > 0 && oxi < LM_W)
         for (int y = oxi & 1; y < LM_H; y += 2) lm_buf_put(out, oxi - 1, y, true);
 }
 
-static void compose_zoom(lm_transition_t *t, float e, uint8_t *out, uint8_t *a, uint8_t *b)
+static void compose_zoom(lm_transition_t *t, float e, uint8_t *out, const uint8_t *src, int phase)
 {
     /* e may leave [0,1]: below 0 is the anticipation squeeze, above 1 the
      * page landing a little past full screen */
-    uint8_t *bg = a, *fg = b;
-    if (!t->forward) { e = 1 - e; bg = b; fg = a; }
+    if (!t->forward) e = 1 - e;
     float rx = t->rect[0], ry = t->rect[1], rw = t->rect[2], rh = t->rect[3];
     float pcx = rx + rw / 2, pcy = ry + rh / 2;
-    float s = 1 + 0.45f * e;
-    memset(out, 0, LM_FB_BYTES);
-    /* camera flies into the icon: background scales about the icon centre */
-    lm_buf_blit_scaled(out, bg, pcx - pcx * s, pcy - pcy * s, LM_W * s, LM_H * s, lm_clamp01(1 - e * 1.4f));
+
+    if (phase == 0) {
+        /* 背景页：以图标中心为轴放大并淡出 */
+        float s = 1 + 0.45f * e;
+        memset(out, 0, LM_FB_BYTES);
+        lm_buf_blit_scaled(out, src, pcx - pcx * s, pcy - pcy * s,
+                           LM_W * s, LM_H * s, lm_clamp01(1 - e * 1.4f));
+        return;
+    }
+    /* 前景页：从图标矩形放大铺满全屏，最后描边 */
     float x = lm_lerpf(rx, 0, e), y = lm_lerpf(ry, 0, e);
     float w = lm_lerpf(rw, LM_W, e), h = lm_lerpf(rh, LM_H, e);
     float r = lm_lerpf(6, 0, lm_clamp01(e * 1.15f));
     float lvl = lm_clamp01(e * 3.f);
     if (lvl > 0 && w >= 1 && h >= 1)
-        lm_buf_blit_region(out, fg, 0, 0, LM_W, LM_H, x, y, w, h, r, lvl, true);
+        lm_buf_blit_region(out, src, 0, 0, LM_W, LM_H, x, y, w, h, r, lvl, true);
     if (e < 0.97f && w >= 1 && h >= 1) {
         lm_gfx_t *g = &t->new_p->ui->gfx;
         lm_gfx_target(g, out);
-        lm_rframe(g, (float)lm_roundi(x), (float)lm_roundi(y), (float)lm_roundi(w), (float)lm_roundi(h), r);
+        lm_rframe(g, (float)lm_roundi(x), (float)lm_roundi(y),
+                  (float)lm_roundi(w), (float)lm_roundi(h), r);
     }
 }
 
-static void compose_fade(lm_transition_t *t, float e, uint8_t *out, uint8_t *a, uint8_t *b)
+static void compose_fade(lm_transition_t *t, float e, uint8_t *out, const uint8_t *src, int phase)
 {
     (void)t;
-    /* ordered dissolve: new page where the dither mask is on, old elsewhere */
+    /* phase 0 已经把旧页复制到 out；phase 1 用有序抖动把新页渗入 */
+    if (phase == 0) {
+        memcpy(out, src, LM_FB_BYTES);
+        return;
+    }
     uint8_t m[4];
     for (int i = 0; i < 4; i++) m[i] = lm_dither_col(i, e);
     for (int p = 0; p < LM_PAGES; p++)
         for (int x = 0; x < LM_W; x++) {
             int k = p * LM_W + x;
-            out[k] = (uint8_t)((b[k] & m[x & 3]) | (a[k] & (uint8_t)~m[x & 3]));
+            out[k] = (uint8_t)((src[k] & m[x & 3]) | (out[k] & (uint8_t)~m[x & 3]));
         }
 }
 
-typedef void (*compose_fn)(lm_transition_t *, float, uint8_t *, uint8_t *, uint8_t *);
+typedef void (*compose_fn)(lm_transition_t *, float, uint8_t *, const uint8_t *, int);
 static const compose_fn COMPOSE[] = { 0, compose_slide, compose_zoom, compose_fade };
+
+/* 决定两段式合成的页面顺序：先渲染“底层/背景”，后渲染“顶层/前景”。 */
+static void transition_stage_pages(const lm_transition_t *t, lm_page_t **first, lm_page_t **second)
+{
+    switch (t->kind) {
+    case LM_TR_SLIDE:
+    case LM_TR_ZOOM:
+        if (t->forward) { *first = t->old_p; *second = t->new_p; }
+        else            { *first = t->new_p; *second = t->old_p; }
+        break;
+    case LM_TR_FADE:
+    default:
+        *first = t->old_p;
+        *second = t->new_p;
+        break;
+    }
+}
 
 /* ======================================================================= navigation */
 static void attach(lm_ui_t *ui, lm_page_t *p) { p->ui = ui; p->age = 0; }
@@ -545,17 +582,27 @@ static uint32_t fnv(const uint8_t *p, int n)
     return h;
 }
 
+static void render_page_to(lm_ui_t *ui, lm_page_t *p, uint8_t *dst)
+{
+    lm_gfx_t *g = &ui->gfx;
+    lm_gfx_target(g, dst);
+    lm_gfx_clear(g);
+    if (p && p->ops->render) p->ops->render(p, g);
+}
+
 static void render(lm_ui_t *ui)
 {
     lm_gfx_t *g = &ui->gfx;
     uint8_t *screen = lm_gfx_screen(g);
     lm_transition_t *t = &ui->tr;
     if (t->active) {
-        lm_gfx_target(g, ui->buf_a); lm_gfx_clear(g);
-        if (t->old_p->ops->render) t->old_p->ops->render(t->old_p, g);
-        lm_gfx_target(g, ui->buf_b); lm_gfx_clear(g);
-        if (t->new_p->ops->render) t->new_p->ops->render(t->new_p, g);
-        COMPOSE[t->kind](t, drive_value(&t->d), screen, ui->buf_a, ui->buf_b);
+        float e = drive_value(&t->d);
+        lm_page_t *p_first, *p_second;
+        transition_stage_pages(t, &p_first, &p_second);
+        render_page_to(ui, p_first, ui->buf_a);
+        COMPOSE[t->kind](t, e, screen, ui->buf_a, 0);
+        render_page_to(ui, p_second, ui->buf_a);
+        COMPOSE[t->kind](t, e, screen, ui->buf_a, 1);
         lm_gfx_target(g, screen);
     } else {
         lm_gfx_target(g, screen);
@@ -597,12 +644,12 @@ static void present(lm_ui_t *ui, float level)
         ui->contrast_sent = (uint8_t)c;
     }
     const uint8_t *buf = lm_gfx_screen(&ui->gfx);
-    uint8_t dirty = 0;
+    uint32_t dirty = 0;                         /* bit p = page p（21 页，必须 >= 32 位） */
     for (int p = 0; p < LM_PAGES; p++) {
         uint32_t h = fnv(buf + p * LM_W, LM_W);
         if (ui->force_full || h != ui->page_hash[p]) {
             ui->page_hash[p] = h;
-            dirty |= (uint8_t)(1u << p);
+            dirty |= (1u << p);
         }
     }
     if (dirty && ui->port.flush) ui->port.flush(ui->port.ctx, buf, dirty);   /* only dirty pages */
