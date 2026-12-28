@@ -82,6 +82,13 @@ static void post_event(uint8_t type, uint32_t session, uint32_t track_id,
         (void)LyricApp_Utf8FromOem(title, u8, sizeof(u8));
         snprintf(s_evt.title, sizeof(s_evt.title), "%s", u8);
     }
+    /* 关键事件（TRACK_LOADED/ERROR/REBUILD_DONE）不允许因队列满而丢失：
+     * 队列满时丢弃一条最旧事件（通常是息屏期间堆积的进度心跳）腾位 */
+    if (uxQueueSpacesAvailable(music_evt_queue) == 0U)
+    {
+        music_event_t drop;
+        (void)xQueueReceive(music_evt_queue, &drop, 0U);
+    }
     if (xQueueSend(music_evt_queue, &s_evt, pdMS_TO_TICKS(5U)) == pdTRUE)
     {
         /* 通知 UI 任务消费音乐事件并刷新（tickless 下不再周期轮询 music_evt_queue） */

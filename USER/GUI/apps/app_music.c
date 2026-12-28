@@ -1,6 +1,6 @@
 /* Music player: real playback state (MusicManager) + vinyl / VU visuals.
  * 长按中键（OK）弹出 Music 设置面板：音源切换（内部 MP3 软解 / 外部蓝牙输入）、
- * MP3 音量（0~100，步进 5）、播放模式、播放全部、重建索引。 */
+ * MP3 音量（0~100，步进 2）、播放模式、播放全部、重建索引。 */
 #include <stdio.h>
 #include <string.h>
 
@@ -81,7 +81,15 @@ static void ms_value_text(lm_ui_t *ui, int row, char *out, int n)
     }
     else if (row == MS_ROW_VOLUME)
     {
-        snprintf(out, (size_t)n, "%d%%", (int)lm_setting(ui, S_VOLUME));
+        /* 蓝牙输入时软件音量不生效（BT 直通 DAC，固定 0dB），显示 -- 避免误解 */
+        if (AudioSource_IsBt())
+        {
+            snprintf(out, (size_t)n, "--");
+        }
+        else
+        {
+            snprintf(out, (size_t)n, "%d%%", (int)lm_setting(ui, S_VOLUME));
+        }
     }
     else if (row == MS_ROW_MODE)
     {
@@ -116,10 +124,10 @@ static void ms_open_volume(ms_overlay_t *s)
 
     if (v < 0) v = 0;
     if (v > 100) v = 100;
-    v = ((v + 2) / 5) * 5;      /* 对齐到 5 的步进 */
+    v = ((v + 1) / 2) * 2;      /* 对齐到 2 的步进 */
     if (v > 100) v = 100;
 
-    lm_sheet_desc_t d = { "MP3 Volume", v, 0, 100, 5, ms_on_volume, 0, "%", LM_SHEET_ICON_SUN };
+    lm_sheet_desc_t d = { "MP3 Volume", v, 0, 100, 2, ms_on_volume, 0, "%", LM_SHEET_ICON_SUN };
     lm_sheet(ui, &d);
 }
 
@@ -184,6 +192,12 @@ static void ms_activate(ms_overlay_t *s, int row)
         break;
 
     case MS_ROW_VOLUME:
+        if (AudioSource_IsBt())
+        {
+            /* 蓝牙音源由外部设备输出固定电平，MP3 Volume 只作用于内部软解 */
+            lm_toast(ui, "BT volume: use source device", LM_ICON_INFO);
+            return;
+        }
         ms_open_volume(s);
         break;
 
@@ -575,8 +589,8 @@ static void enter(lm_page_t *p)
     m->probe_l = "play/pause morph  toggle";
 }
 
-/* MP3 软解音量步进（与设置面板的 5% 步进一致） */
-#define MUSIC_VOLUME_STEP 5
+/* MP3 软解音量步进（与设置面板的 2% 步进一致） */
+#define MUSIC_VOLUME_STEP 2
 
 static void volume_step(lm_ui_t *ui, int delta)
 {
@@ -584,6 +598,7 @@ static void volume_step(lm_ui_t *ui, int delta)
 
     if (v < 0) v = 0;
     if (v > 100) v = 100;
+    v &= ~1;                    /* 对齐到 2 的步进（兼容旧版遗留的奇数音量值） */
     lm_setting_set(ui, S_VOLUME, v);
     lm_haptic(ui);
     {

@@ -296,9 +296,12 @@ static void handle_event(const music_event_t *evt)
                 next = 0U;
                 if (s_mode == PLAY_MODE_SHUFFLE)
                 {
-                    shuffle_build(0U, queue_song_at(0U, total));
+                    /* 一轮播完重新洗牌（不保留旧首曲，避免每轮都以同一首开头） */
+                    shuffle_build(0xFFFFFFFFU, 0U);
                 }
             }
+            audio_log_printf("[MUSIC] end idx=%lu mode=%u -> next=%lu\r\n",
+                       (unsigned long)s_queue_index, (unsigned)s_mode, (unsigned long)next);
             start_track(next);
         }
         break;
@@ -443,7 +446,7 @@ void MusicMgr_Next(void)
         next = s_queue_index + 1U;
         if (next >= total)
         {
-            shuffle_build(0U, 0U);
+            shuffle_build(0xFFFFFFFFU, 0U);
             next = 0U;
         }
     }
