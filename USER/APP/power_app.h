@@ -12,7 +12,10 @@
 extern "C" {
 #endif
 
-/* 立即执行关机序列：停止播放、耳放静音，然后拉高 ARM_RST 断电。 */
+/* 关机前回调（如保存掉电配置）：在停机/静音之后、断电之前执行，由移植层注册。 */
+void Power_App_SetPreOffHook(void (*hook)(void));
+
+/* 立即执行关机序列：停止播放、耳放静音、执行关机前回调，然后拉高 ARM_RST 断电。 */
 void Power_App_Off(void);
 
 #ifdef __cplusplus

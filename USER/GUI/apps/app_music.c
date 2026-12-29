@@ -15,23 +15,24 @@
 #include "music_fft_app.h"
 #include "audio_source_app.h"
 #include "lyric_app.h"
+#include "audio_eq_app.h"
 #include "log.h"
 
 enum { NB = MUSIC_FFT_BAR_COUNT };
 
 /* ================================================================ Music 设置面板 */
-#define MS_N            5
+#define MS_N            6
 #define MS_PX           28.f
-#define MS_PY           6.f
+#define MS_PY           4.f
 #define MS_PW           328.f
-#define MS_PH           156.f
+#define MS_PH           160.f
 #define MS_ROW_Y        31.f
-#define MS_ROW_H        22.f
+#define MS_ROW_H        18.f
 
-enum { MS_ROW_SOURCE = 0, MS_ROW_VOLUME, MS_ROW_MODE, MS_ROW_PLAYALL, MS_ROW_REBUILD };
+enum { MS_ROW_SOURCE = 0, MS_ROW_VOLUME, MS_ROW_MODE, MS_ROW_EQ, MS_ROW_PLAYALL, MS_ROW_REBUILD };
 
 static const char *const MS_LABELS[MS_N] = {
-    "Source", "MP3 Volume", "Play mode", "Play all", "Rebuild index",
+    "Source", "MP3 Volume", "Play mode", "Equalizer", "Play all", "Rebuild index",
 };
 
 static const lm_option_t MS_MODE_OPTS[] = {
@@ -49,11 +50,12 @@ typedef struct
     lm_spring_t sel_y;     /* 选中行位置（行号） */
     lm_spring_t press;
     lm_spring_t sw;        /* 音源开关 */
-    lm_roll_t val[3];      /* 0=Source 1=Volume 2=Play mode */
+    lm_roll_t val[4];      /* 0=Source 1=Volume 2=Play mode 3=Equalizer */
 } ms_overlay_t;
 
 static ms_overlay_t s_ms;
 static bool s_ms_open;
+static bool s_ms_reopen;    /* 从均衡器页返回时重新打开设置面板 */
 
 /* KeyManllegeTask 查询：Music 设置面板打开期间按键由面板消费，不做蓝牙控制分发。 */
 bool app_music_is_settings_open(void)
@@ -94,6 +96,10 @@ static void ms_value_text(lm_ui_t *ui, int row, char *out, int n)
     else if (row == MS_ROW_MODE)
     {
         snprintf(out, (size_t)n, "%s", ms_mode_label(lm_setting(ui, S_PLAY_MODE)));
+    }
+    else if (row == MS_ROW_EQ)
+    {
+        snprintf(out, (size_t)n, "%s", AudioEQ_PresetName((uint8_t)lm_setting(ui, S_EQ_PRESET)));
     }
     else
     {
@@ -218,6 +224,14 @@ static void ms_activate(ms_overlay_t *s, int row)
         break;
     }
 
+    case MS_ROW_EQ:
+        /* 关闭面板并进入均衡器设置页；返回时由 music_resume 重新打开设置面板 */
+        s->base.dead = true;
+        s_ms_open = false;
+        s_ms_reopen = true;
+        lm_push(ui, app_eq(), LM_TR_SLIDE);
+        break;
+
     case MS_ROW_PLAYALL:
         ms_play_all(ui);
         break;
@@ -281,7 +295,7 @@ static void ms_update(lm_overlay_t *o, float dt)
     lm_spring_set(&s->sw, lm_setting(ui, S_AUDIO_SRC) ? 1.f : 0.f);
     lm_spring_update(&s->sw, dt);
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         char b[16];
         ms_value_text(ui, i, b, sizeof(b));
@@ -328,12 +342,12 @@ static void ms_render(lm_overlay_t *o, lm_gfx_t *g)
         lm_gfx_mode(g, LM_SET);
     }
     lm_font(g, LM_FONT_UI);
-    lm_text(g, px + 34.f, py + 5.f, "MUSIC SETTINGS");
+    lm_text(g, px + 34.f, py + 6.f, "MUSIC SETTINGS");
     {
         char cnt[8];
         snprintf(cnt, sizeof(cnt), "%d/%d", s->sel + 1, MS_N);
         lm_font(g, LM_FONT_TINY);
-        lm_text_right(g, px + MS_PW - 14.f, py + 8.f, cnt);
+        lm_text_right(g, px + MS_PW - 14.f, py + 9.f, cnt);
     }
     lm_dotted_hline(g, px + 12.f, py + 24.f, MS_PW - 24.f, 3);
 
@@ -349,21 +363,26 @@ static void ms_render(lm_overlay_t *o, lm_gfx_t *g)
         lm_gfx_off_push(g, dx, 0.f);
 
         lm_font(g, LM_FONT_UI);
-        lm_text(g, px + 16.f + ind, ry + 3.f, MS_LABELS[i]);
+        lm_text(g, px + 16.f + ind, ry + 2.f, MS_LABELS[i]);
 
         if (i == MS_ROW_SOURCE)
         {
-            /* 开关 30x16，垂直居中于 22px 行高；数值右对齐到开关左侧留 10px 间距 */
-            lm_roll_draw(&s->val[0], g, px + MS_PW - 54.f - (float)lm_roll_width(&s->val[0], g), ry + 3.f);
+            /* 开关 30x16，垂直居中行高；数值右对齐到开关左侧留 10px 间距 */
+            lm_roll_draw(&s->val[0], g, px + MS_PW - 54.f - (float)lm_roll_width(&s->val[0], g), ry + 2.f);
             lm_draw_toggle(g, px + MS_PW - 44.f, ry + (MS_ROW_H - 16.f) * 0.5f, s->sw.value, s->sw.vel);
         }
         else if (i == MS_ROW_VOLUME)
         {
-            lm_roll_draw(&s->val[1], g, px + MS_PW - 16.f - (float)lm_roll_width(&s->val[1], g), ry + 3.f);
+            lm_roll_draw(&s->val[1], g, px + MS_PW - 16.f - (float)lm_roll_width(&s->val[1], g), ry + 2.f);
         }
         else if (i == MS_ROW_MODE)
         {
-            lm_roll_draw(&s->val[2], g, px + MS_PW - 16.f - (float)lm_roll_width(&s->val[2], g), ry + 3.f);
+            lm_roll_draw(&s->val[2], g, px + MS_PW - 16.f - (float)lm_roll_width(&s->val[2], g), ry + 2.f);
+        }
+        else if (i == MS_ROW_EQ)
+        {
+            lm_roll_draw(&s->val[3], g, px + MS_PW - 32.f - (float)lm_roll_width(&s->val[3], g), ry + 2.f);
+            lm_draw_chevron(g, px + MS_PW - 18.f, ry + MS_ROW_H * 0.5f, true, 4);
         }
         else
         {
@@ -420,7 +439,7 @@ static void music_settings_open(lm_ui_t *ui)
     lm_spring_init(&s_ms.press, LM_MOTION_PRESS, 0.f, 10.f);
     lm_spring_init(&s_ms.sw, LM_MOTION_TOGGLE, lm_setting(ui, S_AUDIO_SRC) ? 1.f : 0.f, 6.f);
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         char b[16];
         ms_value_text(ui, i, b, sizeof(b));
@@ -430,6 +449,20 @@ static void music_settings_open(lm_ui_t *ui)
     lm_show(ui, &s_ms.base);
     s_ms_open = true;
     log_printf("[MUSIC] settings open\r\n");
+}
+
+/* 均衡器页退出回到 Music 页时，恢复之前的 MUSIC SETTINGS 面板，
+ * 使“进入设置 → 调整 EQ → 返回”后仍停留在设置项上（显示最新 EQ 预设）。 */
+static void music_resume(lm_page_t *p)
+{
+    if (s_ms_reopen)
+    {
+        s_ms_reopen = false;
+        music_settings_open(p->ui);
+        /* 光标停在 Equalizer 行，方便连续调整或退出 */
+        s_ms.sel = MS_ROW_EQ;
+        lm_spring_snap(&s_ms.sel_y, (float)MS_ROW_EQ);
+    }
 }
 
 /* ================================================================ Music 页面 */
@@ -569,6 +602,7 @@ static void enter(lm_page_t *p)
 
     m->dir = 1;
     m->angle = 0;
+    s_ms_reopen = false;
     m->shown_title[0] = '\0';
     m->shown_lyric[0] = '\0';
     MusicMgr_GetState(&m->st);
@@ -602,8 +636,9 @@ static void volume_step(lm_ui_t *ui, int delta)
     lm_setting_set(ui, S_VOLUME, v);
     lm_haptic(ui);
     {
-        char msg[24];
-        snprintf(msg, sizeof(msg), "%s %d%%", app_i18n("Volume"), (int)v);
+        char msg[32];
+        snprintf(msg, sizeof(msg), "%s %d%%",
+                 app_i18n((delta >= 0) ? "Volume +" : "Volume -"), (int)v);
         lm_toast(ui, msg, LM_ICON_INFO);
     }
 }
@@ -636,6 +671,23 @@ static bool key(lm_page_t *p, lm_event_t e)
         lm_spring_poke(&m->flash[1], 1.f);
         m->probe_s = &m->morph;
         m->probe_l = "play/pause morph  toggle";
+        /* 播放 / 暂停 / 无曲目 弹窗提示 */
+        {
+            MusicState_t st;
+            MusicMgr_GetState(&st);
+            if (st.playing && st.paused)
+            {
+                lm_toast(p->ui, "Pause", LM_ICON_INFO);
+            }
+            else if (st.playing)
+            {
+                lm_toast(p->ui, "Play", LM_ICON_CHECK);
+            }
+            else
+            {
+                lm_toast(p->ui, "No music - rebuild index", LM_ICON_INFO);
+            }
+        }
         return true;
     }
     if (e.key == LM_KEY_PREV || e.key == LM_KEY_NEXT)
@@ -657,10 +709,12 @@ static bool key(lm_page_t *p, lm_event_t e)
             if (e.key == LM_KEY_PREV)
             {
                 MusicMgr_Prev();
+                lm_toast(p->ui, "Previous", LM_ICON_INFO);
             }
             else
             {
                 MusicMgr_Next();
+                lm_toast(p->ui, "Next", LM_ICON_INFO);
             }
             m->dir = d;
             lm_spring_snap(&m->slide, 1.f);
@@ -914,7 +968,7 @@ static const lm_spring_t *probe(lm_page_t *p, const char **label)
     return m->probe_s;
 }
 
-static const lm_page_ops_t OPS = { enter, 0, 0, key, update, render, 0, probe };
+static const lm_page_ops_t OPS = { enter, music_resume, 0, key, update, render, 0, probe };
 static music_t s_music = { { &OPS, "Music", 0, 0 } };
 
 lm_page_t *app_music(void) { return &s_music.base; }

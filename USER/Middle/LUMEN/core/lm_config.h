@@ -32,7 +32,7 @@
 #define LM_MAX_SUBSCRIBERS 8     /* settings observers                     */
 #endif
 #ifndef LM_MAX_SETTINGS
-#define LM_MAX_SETTINGS   12
+#define LM_MAX_SETTINGS   24
 #endif
 #ifndef LM_MENU_MAX_ITEMS
 #define LM_MENU_MAX_ITEMS 10

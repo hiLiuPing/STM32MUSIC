@@ -20,6 +20,7 @@
 #include "audio_i2s_bsp.h"
 #include "dac_app.h"
 #include "music_fft_app.h"
+#include "audio_eq_app.h"
 
 /* 输入缓冲：一帧最大 1441 字节（MPEG1 320kbps/32kHz），4KB 可同时容纳 2~3 帧，
  * 减少跨读边界的搬移与欠流。放 CCM（CPU 专用，不占 SRAM1，DMA 不访问）。 */
@@ -522,10 +523,13 @@ static int audio_fill_half(uint16_t *dst)
             avail = need;
         }
 
-        /* 解码后的 MP3 PCM 原样喂给 FFT（取左声道，不受软件音量增益影响） */
+        /* 解码后的 MP3 PCM 原样喂给 FFT（取左声道，不受 EQ/音量增益影响），
+         * 随后对同一批样本做 10 段 EQ（原地修改，仅影响输出不影响频谱） */
         if (s_sample_rate > 0U)
         {
             MusicFFT_Mp3FeedS16(&s_stage[s_stage_pos * 2U], avail, s_sample_rate);
+            AudioEQ_SetSampleRate(s_sample_rate);
+            AudioEQ_Process(&s_stage[s_stage_pos * 2U], avail);
         }
 
         for (i = 0U; i < avail; i++)
@@ -625,6 +629,7 @@ static void audio_finish_track(bool is_error, int code)
 {
     AudioBsp_Stop();
     MusicFFT_Mp3Stop();
+    AudioEQ_Reset();
     s_state = AUDIO_STATE_IDLE;
     s_free_mask = 0U;
     s_prefill = 0U;
@@ -651,6 +656,7 @@ static void audio_start_new(const audio_cmd_t *cmd)
 {
     AudioBsp_Stop();
     MusicFFT_Mp3Stop();
+    AudioEQ_Reset();
 
     s_session = cmd->session;
     s_track_id = cmd->track_id;
@@ -702,6 +708,7 @@ static void audio_stop(void)
 {
     AudioBsp_Stop();
     MusicFFT_Mp3Stop();
+    AudioEQ_Reset();
     s_state = AUDIO_STATE_IDLE;
     s_prefill = 0U;
     s_free_mask = 0U;

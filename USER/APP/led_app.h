@@ -19,6 +19,10 @@ typedef enum {
     LED_EVT_BREATH_RED,
     LED_EVT_BREATH_GREEN,
     LED_EVT_BREATH_BLUE,
+    /* 状态驱动新增灯效：快闪（周期 200ms）、慢闪（周期 1000ms，1 秒一次） */
+    LED_EVT_BLINK_RED_FAST,
+    LED_EVT_BLINK_GREEN_FAST,
+    LED_EVT_BLINK_BLUE_SLOW,
     LED_EVT_RAINBOW,
     LED_EVT_STOP,
 } LED_EVT_t;

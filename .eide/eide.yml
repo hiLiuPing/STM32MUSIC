@@ -50,6 +50,7 @@ virtualFolder:
                 - path: USER/BSP/audio_i2s_bsp.c
                 - path: USER/BSP/es9018k2m_reg.c
                 - path: USER/BSP/i2s3_rx_bsp.c
+                - path: USER/BSP/internal_flash.c
               folders: []
             - name: APP
               files:
@@ -67,6 +68,9 @@ virtualFolder:
                 - path: USER/APP/audio_source_app.c
                 - path: USER/APP/music_app.c
                 - path: USER/APP/music_fft_app.c
+                - path: USER/APP/audio_eq_app.c
+                - path: USER/APP/settings_store_app.c
+                - path: USER/APP/sys_state_app.c
               folders: []
             - name: USB_DEVICE
               files:
@@ -293,6 +297,7 @@ virtualFolder:
                     - path: USER/GUI/apps/app_settings.c
                     - path: USER/GUI/apps/app_shutdown.c
                     - path: USER/GUI/apps/app_files.c
+                    - path: USER/GUI/apps/app_eq.c
                     - path: USER/GUI/apps/gui_icons.c
                   folders: []
                 - name: GUI_PORT
@@ -514,8 +519,8 @@ targets:
               isChecked: true
               isStartup: true
               mem:
-                size: "0x80000"
-                startAddr: "0x8000000"
+                size: "0x78000"
+                startAddr: "0x8008000"
               tag: IROM
             - id: 2
               isChecked: false
@@ -536,7 +541,7 @@ targets:
         proType: 1
         speed: 8000
       STLink:
-        address: "0x8000000"
+        address: "0x8008000"
         bin: ""
         elFile: None
         optionBytes: .eide/stm32music.st.option.bytes.ini

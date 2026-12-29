@@ -4,10 +4,10 @@
 #include "user_UITask.h"
 #include "main.h"
 #include "key.h"
-#include "led_app.h"
 #include "log.h"
 #include "audio_source_app.h"
 #include "music_app.h"
+#include "sys_state_app.h"
 #include "lumen_port.h"
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -17,20 +17,13 @@
  *
  * KeyTask 只负责采样并把 key_event_t 写入 Key_Power_queue；
  * 本任务从队列取出事件，统一分发：
- *   1. LED 业务事件（LED_cmd_queue）
+ *   1. 蓝牙音源下的音乐控制（music_cmd_queue），同时投递界面操作提示弹窗
+ *      （sys_evt_queue -> UI 任务 lm_toast）
  *   2. UI 按键事件（ui_key_queue）-> UITask 读取后映射为 LUMEN 事件，
  *      由 LUMEN 分发给当前页面/弹窗消费（等价于参考工程的
  *      KeyManllegeTask -> EGUI_Key_queue -> EGUIHandlerTask -> 当前页面 key_consume）。
+ * 灯光由 UITask 按系统状态（sys_state_app）仲裁后经 LED_cmd_queue 下发 LEDTask。
  */
-
-/* 单击时循环切换的灯效列表（bring-up 验证用）。 */
-static const LED_EVT_t s_led_cycle[] = {
-    LED_EVT_STATIC_RED,
-    LED_EVT_STATIC_GREEN,
-    LED_EVT_STATIC_BLUE,
-    LED_EVT_BREATH_GREEN,
-    LED_EVT_RAINBOW,
-};
 
 /* 只把 LUMEN 需要的离散事件转发给 UI（DOWN/UP 由 Key_Scan 上报给内部处理即可）。 */
 static void KeyManager_SendToUI(const key_event_t *key_event)
@@ -84,28 +77,6 @@ static void KeyManager_SendToUI(const key_event_t *key_event)
     }
 }
 
-static void KeyMgr_SendLedEvent(LED_EVT_t evt)
-{
-    LED_EVT_t stale_evt;
-
-    if (LED_cmd_queue == NULL)
-    {
-        return;
-    }
-
-    if (xQueueSend(LED_cmd_queue, &evt, 0) == pdPASS)
-    {
-        return;
-    }
-
-    /* 队列满时丢弃一条旧命令后重发，保证最新灯效命令不被阻塞。 */
-    (void)xQueueReceive(LED_cmd_queue, &stale_evt, 0);
-    if (xQueueSend(LED_cmd_queue, &evt, 0) != pdPASS)
-    {
-        log_printf("[LEDQ] drop evt=%d\r\n", (int)evt);
-    }
-}
-
 /*
  * 蓝牙音源且当前停在 Music 页面（设置面板未打开）时的按键分发：
  *   短按 OK    -> 播放/暂停（CMD_PLAY_STOP）
@@ -114,6 +85,7 @@ static void KeyMgr_SendLedEvent(LED_EVT_t evt)
  *   长按 LEFT  -> 音量-（CMD_VOL_DOWN）
  *   长按 RIGHT -> 音量+（CMD_VOL_UP）
  * 长按 OK 仍交给 UI 打开 Music 设置面板（切换音源/MP3 音量等）。
+ * 每次操作都通过 Lumen_PostSystemHint() 投递界面弹窗提示（由 UI 任务显示）。
  * 返回 true 表示事件已由蓝牙音乐控制消费，不再转发给 UI。
  */
 static bool KeyMgr_HandleBtMusicKey(const key_event_t *evt)
@@ -128,6 +100,10 @@ static bool KeyMgr_HandleBtMusicKey(const key_event_t *evt)
     case KEY_ID_OK:
         if (evt->type == KEY_EVT_CLICK)
         {
+            sys_state_t st;
+
+            SysState_Get(&st);
+            Lumen_PostSystemHint(st.bt.playing ? SYS_STATE_EVT_HINT_PAUSE : SYS_STATE_EVT_HINT_PLAY);
             music_send_cmd(CMD_PLAY_STOP);
             log_printf("[KEYMGR] BT play/pause\r\n");
             return true;
@@ -138,12 +114,14 @@ static bool KeyMgr_HandleBtMusicKey(const key_event_t *evt)
     case KEY_ID_LEFT:
         if (evt->type == KEY_EVT_CLICK)
         {
+            Lumen_PostSystemHint(SYS_STATE_EVT_HINT_PREV);
             music_send_cmd(CMD_PREV);
             log_printf("[KEYMGR] BT prev\r\n");
             return true;
         }
         if (evt->type == KEY_EVT_LONG)
         {
+            Lumen_PostSystemHint(SYS_STATE_EVT_HINT_VOL_DOWN);
             music_send_cmd(CMD_VOL_DOWN);
             log_printf("[KEYMGR] BT vol-\r\n");
             return true;
@@ -153,12 +131,14 @@ static bool KeyMgr_HandleBtMusicKey(const key_event_t *evt)
     case KEY_ID_RIGHT:
         if (evt->type == KEY_EVT_CLICK)
         {
+            Lumen_PostSystemHint(SYS_STATE_EVT_HINT_NEXT);
             music_send_cmd(CMD_NEXT);
             log_printf("[KEYMGR] BT next\r\n");
             return true;
         }
         if (evt->type == KEY_EVT_LONG)
         {
+            Lumen_PostSystemHint(SYS_STATE_EVT_HINT_VOL_UP);
             music_send_cmd(CMD_VOL_UP);
             log_printf("[KEYMGR] BT vol+\r\n");
             return true;
@@ -175,7 +155,6 @@ void KeyManllegeTask(void *argument)
     (void)argument;
 
     key_event_t key_event;
-    uint32_t led_index = 0U;
 
     User_Tasks_WaitForHardwareReady();
 
@@ -203,30 +182,9 @@ void KeyManllegeTask(void *argument)
             continue;
         }
 
-        switch (key_event.type)
+        if (key_event.type == KEY_EVT_LONG)
         {
-        case KEY_EVT_CLICK:
-            /* bring-up：单击按键循环切换 LED 灯效。 */
-            KeyMgr_SendLedEvent(s_led_cycle[led_index]);
-            log_printf("[KEYMGR] id=%u click -> led evt=%u\r\n",
-                       (unsigned)key_event.id,
-                       (unsigned)s_led_cycle[led_index]);
-            led_index = (led_index + 1U) % (sizeof(s_led_cycle) / sizeof(s_led_cycle[0]));
-            break;
-
-        case KEY_EVT_LONG:
-            /* TODO: 长按业务（音乐停止/关机确认等）后续移植。 */
             log_printf("[KEYMGR] id=%u long\r\n", (unsigned)key_event.id);
-            break;
-
-        case KEY_EVT_UP:
-            /* 松开事件由 UI 消费（关机确认取消），LED 侧无需处理 */
-            break;
-
-        case KEY_EVT_DOWN:
-        case KEY_EVT_REPEAT:
-        default:
-            break;
         }
 
         /* 转发给 UI 任务：由当前页面/弹窗决定是否消费。 */

@@ -60,6 +60,13 @@ void Lumen_TimerOff_Activity(void);
 uint32_t Lumen_TimerOff_RemainingSec(void);
 bool Lumen_TimerOff_TakeExpired(void);
 
+/*
+ * 任务上下文投递系统事件/按键提示位掩码（SYS_STATE_EVT_*，定义见 sys_state_app.h）
+ * 到 sys_evt_queue 并唤醒 UI 任务：由 Lumen_Tick 统一消费、弹窗并驱动灯效。
+ * 队列满时丢弃最旧一条后重发，保证最新提示生效。
+ */
+void Lumen_PostSystemHint(uint32_t evt_mask);
+
 #ifdef __cplusplus
 }
 #endif

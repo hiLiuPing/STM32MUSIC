@@ -3,6 +3,10 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+/* 闪烁周期：200ms = 100ms 亮 / 100ms 灭（快闪）；1000ms = 1 秒闪一次（慢闪） */
+#define LED_BLINK_FAST_MS   200U
+#define LED_BLINK_SLOW_MS   1000U
+
 /* F407: TIM2_CH2(PA1)=R, TIM2_CH3(PA2)=G, TIM2_CH4(PA3)=B */
 LED_Object_t led_blue;
 LED_Object_t led_green;
@@ -94,6 +98,15 @@ void LED_CMD_OnEvent(LED_EVT_t event)
         break;
     case LED_EVT_BREATH_BLUE:
         RGB_SendCmd(&rgb, RGB_EFFECT_BREATH, 5000, 0, RGB_COLOR_BLUE, 0);
+        break;
+    case LED_EVT_BLINK_RED_FAST:
+        RGB_SendCmd(&rgb, RGB_EFFECT_BLINK, LED_BLINK_FAST_MS, 0, RGB_COLOR_RED, 0);
+        break;
+    case LED_EVT_BLINK_GREEN_FAST:
+        RGB_SendCmd(&rgb, RGB_EFFECT_BLINK, LED_BLINK_FAST_MS, 0, RGB_COLOR_GREEN, 0);
+        break;
+    case LED_EVT_BLINK_BLUE_SLOW:
+        RGB_SendCmd(&rgb, RGB_EFFECT_BLINK, LED_BLINK_SLOW_MS, 0, RGB_COLOR_BLUE, 0);
         break;
     case LED_EVT_RAINBOW:
        RGB_SendCmd(&rgb, RGB_EFFECT_RAINBOW, 5000, 0, 0, 0);

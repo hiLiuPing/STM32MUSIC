@@ -8,7 +8,18 @@
 #include "lm_ui.h"
 
 /* app-level settings extend the framework ids */
-enum { S_USB = LM_S_USER, S_PLAY_MODE, S_VOLUME, S_AUDIO_SRC, S_TIMER_OFF, S_LANGUAGE, S_COUNT };
+enum {
+    S_USB = LM_S_USER,
+    S_PLAY_MODE,
+    S_VOLUME,
+    S_AUDIO_SRC,
+    S_TIMER_OFF,
+    S_LANGUAGE,
+    S_EQ_PRESET,                 /* 均衡器预设 audio_eq_preset_t */
+    S_EQ_BAND0,                  /* 自定义 EQ 10 段增益(dB)，依次 S_EQ_BAND0..S_EQ_BAND0+9 */
+    S_EQ_BAND9 = S_EQ_BAND0 + 9,
+    S_COUNT
+};
 extern const int32_t app_defaults[S_COUNT];
 
 /* page factories (each page is a static singleton) */
@@ -17,6 +28,7 @@ lm_page_t *app_home(bool intro);
 lm_page_t *app_music(void);
 lm_page_t *app_files(void);
 lm_page_t *app_settings(void);
+lm_page_t *app_eq(void);
 
 /* Music 页面设置面板是否打开：打开时按键由面板消费 */
 bool app_music_is_settings_open(void);

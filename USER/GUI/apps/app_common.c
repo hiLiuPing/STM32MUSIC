@@ -6,10 +6,26 @@
 #include "lm_fonts.h"
 #include "lm_widgets.h"
 #include "music_manager.h"
+#include "audio_eq_app.h"
 #include "audio_source_app.h"
 #include "lumen_port.h"
 #include "sensors_app.h"
+#include "sys_state_app.h"
 #include "log.h"
+
+/* 充电中的电池图标：4 格电量按 250ms 逐格点亮循环（固定外框 + 逐个填充格）。 */
+static void app_battery_charging(lm_gfx_t *g, float x, float y, uint32_t ms)
+{
+    uint32_t lit = 1U + ((ms / 250U) % 4U);
+    uint32_t i;
+
+    lm_frame(g, x, y, 18, 10);
+    lm_box(g, x + 18.f, y + 3.f, 2.f, 4.f);
+    for (i = 0U; i < lit; i++)
+    {
+        lm_box(g, x + 2.f + (float)i * 3.5f, y + 2.f, 3.f, 6.f);
+    }
+}
 
 const int32_t app_defaults[S_COUNT] = {
     [LM_S_BRIGHTNESS] = 80,
@@ -23,6 +39,8 @@ const int32_t app_defaults[S_COUNT] = {
     [S_AUDIO_SRC]     = 0,      /* 0=内部 MP3 软解，1=外部蓝牙输入 */
     [S_TIMER_OFF]     = 2,      /* 定时关机：1~5 小时，默认 2 小时 */
     [S_LANGUAGE]      = 0,      /* 菜单语言：0=English，1=中文 */
+    [S_EQ_PRESET]     = AUDIO_EQ_OFF,
+    [S_EQ_BAND0]      = 0,      /* 自定义 EQ 10 段默认平直（其余段由数组默认 0 初始化） */
 };
 
 /* 顶部状态条：左侧依次 时间(HH:MM) → 温度 → 电池（图标+百分比）；USB 图标仅 U 盘模式开启时显示；TINY 字体 */
@@ -47,12 +65,30 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
         x = (float)lm_text(g, x, y + 3.f, buf) + 8.f;
     }
 
-    /* 电池：图标电量条（真实 SoC） + 百分比 */
+    /* 电池：图标（充电动画 / 低电量闪烁 / 普通电量条） + 百分比 */
     {
         float soc = g_sensors_battery.soc;
+        sys_state_t st;
+
         if (soc < 0.f) soc = 0.f;
         if (soc > 100.f) soc = 100.f;
-        lm_draw_battery(g, x, y + 3.f, soc / 100.f);
+        SysState_Get(&st);
+        if (st.battery.charging)
+        {
+            app_battery_charging(g, x, y + 3.f, ui->ms);
+        }
+        else if (st.battery.low)
+        {
+            /* 低电量：电池图标按 500ms 亮/灭闪烁（外框与电量条一起闪烁） */
+            if (((ui->ms / 500U) & 1U) == 0U)
+            {
+                lm_draw_battery(g, x, y + 3.f, soc / 100.f);
+            }
+        }
+        else
+        {
+            lm_draw_battery(g, x, y + 3.f, soc / 100.f);
+        }
         x += 23.f;
         snprintf(buf, sizeof(buf), "%d%%", (int)(soc + 0.5f));
         lm_text(g, x, y + 3.f, buf);
@@ -101,6 +137,14 @@ static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
             }
         }
     }
+    else if (id == S_EQ_PRESET)
+    {
+        AudioEQ_SetPreset((uint8_t)new_v);
+    }
+    else if ((id >= S_EQ_BAND0) && (id <= S_EQ_BAND9))
+    {
+        AudioEQ_SetCustomGain((uint8_t)(id - S_EQ_BAND0), (int8_t)new_v);
+    }
 }
 
 void app_init_hooks(lm_ui_t *ui)
@@ -111,6 +155,18 @@ void app_init_hooks(lm_ui_t *ui)
     app_i18n_set_lang((int)lm_setting(ui, S_LANGUAGE));
 
     MusicMgr_Init();
+
+    /* 均衡器：按掉电保存的设置恢复预设与自定义 10 段增益 */
+    AudioEQ_Init();
+    AudioEQ_SetPreset((uint8_t)lm_setting(ui, S_EQ_PRESET));
+    {
+        uint8_t b;
+        for (b = 0U; b < AUDIO_EQ_BANDS; b++)
+        {
+            AudioEQ_SetCustomGain(b, (int8_t)lm_setting(ui, S_EQ_BAND0 + (int)b));
+        }
+    }
+
     lm_subscribe(&ui->settings, app_setting_changed, NULL);
     MusicMgr_SetMode((uint8_t)lm_setting(ui, S_PLAY_MODE));
     MusicMgr_SetVolume((uint8_t)lm_setting(ui, S_VOLUME));

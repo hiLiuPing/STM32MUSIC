@@ -35,6 +35,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "user_TasksInit.h"
+#include "flash_layout.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -78,7 +79,8 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* APP 从 Sector 2 (0x08008000) 开始，HAL_Init 之前把中断向量表重定位到 APP 基址 */
+  SCB->VTOR = FLASH_APP_BASE;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/

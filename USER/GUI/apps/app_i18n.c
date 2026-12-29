@@ -95,6 +95,22 @@ static const i18n_pair_t s_zh[] = {
     { "NO TRACKS - REBUILD INDEX",      "无曲目 - 重建索引" },
     { "EXTERNAL INPUT",                 "外部输入" },
     { "Volume",                         "音量" },
+    { "Volume +",                       "音量 +" },
+    { "Volume -",                       "音量 -" },
+    { "Play",                           "播放" },
+    { "Pause",                          "暂停" },
+    { "Previous",                       "上一曲" },
+    { "Next",                           "下一曲" },
+
+    /* ---- 系统状态弹窗（电源/充电/蓝牙/电池） ---- */
+    { "Power connected",                "电源已接入" },
+    { "Power removed",                  "电源已断开" },
+    { "Charging",                       "正在充电" },
+    { "Battery full",                   "电池已充满" },
+    { "Low battery",                    "电量低" },
+    { "High temperature",               "温度过高" },
+    { "Bluetooth connected",            "蓝牙已连接" },
+    { "Bluetooth disconnected",         "蓝牙已断开" },
 
     /* ---- Music 设置面板 ---- */
     { "MUSIC SETTINGS",                 "音乐设置" },
@@ -119,6 +135,23 @@ static const i18n_pair_t s_zh[] = {
     { "Rebuilding",                     "正在重建" },
     { "Bluetooth input",                "蓝牙输入" },
     { "MP3 soft decode",                "MP3 软解" },
+
+    /* ---- 均衡器 ---- */
+    { "Equalizer",                      "均衡器" },
+    { "Custom EQ",                      "自定义均衡" },
+    { "Off",                            "关闭" },
+    { "Rock",                           "摇滚" },
+    { "Pop",                            "流行" },
+    { "Jazz",                           "爵士" },
+    { "Classical",                      "古典" },
+    { "Electronic",                     "电子" },
+    { "Hip-Hop",                        "说唱" },
+    { "Vocal",                          "人声" },
+    { "Metal",                          "金属" },
+    { "Custom",                         "自定义" },
+    { "OK CONFIRM  BACK RETURN",        "OK 确认  BACK 返回" },
+    { "PREV/NEXT ADJUST  OK DONE",      "左右调整  OK 完成" },
+    { "PREV/NEXT SELECT  OK EDIT  BACK RETURN", "左右选择  OK 编辑  BACK 返回" },
 
     /* ---- 开机 / 关机 ---- */
     { "HI-FI MUSIC PLAYER",             "高保真音乐播放器" },

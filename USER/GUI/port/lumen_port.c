@@ -10,7 +10,8 @@
  *          KEY_RIGHT (PC2) -> NEXT
  *          KEY_OK    (PC1) -> OK
  *          SW        (PA0) -> BACK（WK_UP 按键，按高电平有效处理）
- *   时间 : 使用片上 RTC（hrtc）；设置项暂不持久化（占位）。
+ *   时间 : 使用片上 RTC（hrtc）保持；应用设置项掉电保存于内部 Flash Sector 7
+ *          （代码区已限制在 Sector 0~6，见 STM32MUSIC.sct）。
  *
  * LUMEN 画布分辨率已改为 384x168（21 页 x 384 字节页面格式），
  * flush 时直接转换为面板 1bpp 横屏格式并通过 ST7305 驱动整屏刷新。
@@ -35,12 +36,17 @@
 #include "app_i18n.h"
 #include "app_shutdown.h"
 #include "fw_info.h"
+#include "settings_store_app.h"
 #include "font_ext.h"
 #include "power_app.h"
 #include "lm_config.h"
 #include "usb_msc_app.h"
 #include "music_manager.h"
 #include "lm_overlay.h"
+#include "audio_source_app.h"
+#include "led_app.h"
+#include "sensors_app.h"
+#include "sys_state_app.h"
 #include "user_TasksInit.h"
 #include "user_UITask.h"
 #include "user_StorageTask.h"
@@ -75,9 +81,37 @@ static volatile uint32_t s_timer_deadline_sec;
 static volatile bool     s_timer_armed;
 static volatile bool     s_timer_expired;
 
+/* 状态引脚（CONNECT/MUSIC_ON/BAT_CHG/PWR_IN）快照：RTC 1Hz 中断里比对，
+ * 变化时经 sys_evt_queue 通知 UI 任务重新采样并派生事件。 */
+static volatile uint8_t s_pin_snapshot;
+static volatile bool    s_pin_snapshot_ready;
+
+/* 当前已下发的 LED 灯效（0xFF = 尚未下发，确保首次同步必发一条） */
+static uint8_t s_led_applied = 0xFFU;
+
+/* 待显示的界面提示队列：多个状态同时变化（如插入电源+开始充电）时依次弹出，
+ * 避免后一条 toast 立即覆盖前一条。 */
+#define LUMEN_NOTICE_MAX          4U
+#define LUMEN_NOTICE_SPACING_MS   2000U
+#define LUMEN_CHARGING_WAKE_MS    50U      /* 充电中：电池动画 250ms 跳格，页面动画保持约 20fps */
+#define LUMEN_LOWBAT_WAKE_MS      200U     /* 低电量：电池图标 500ms 闪烁 */
+
+typedef struct
+{
+    const char *text;
+    uint8_t     icon;
+} lumen_notice_t;
+
+static lumen_notice_t s_notice_q[LUMEN_NOTICE_MAX];
+static uint8_t        s_notice_head;
+static uint8_t        s_notice_count;
+static uint32_t       s_notice_next_ms;
+
+static void lumen_pin_check_isr(BaseType_t *woken);
+
 /* ================================================================ RTC 1Hz 唤醒 */
 /* MX_RTC_Init 配置的 RTC 唤醒定时器（1Hz）每来一次中断计数 +1；
- * 用于自动息屏计时、定时关机倒计时，后续 Stop 模式下也作为 1s 节拍唤醒源。 */
+ * 用于自动息屏计时、定时关机倒计时、状态引脚电平检查，Stop 模式下也作为 1s 节拍唤醒源。 */
 void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
 {
     BaseType_t woken = pdFALSE;
@@ -96,11 +130,52 @@ void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
         }
     }
 
-    if (s_ready && (s_ui.power != LM_PWR_OFF) && (UITaskHandle != NULL))
+    if (s_ready)
     {
-        (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_RTC_TICK, eSetBits, &woken);
+        /* 1Hz 读取 CONNECT/MUSIC_ON/BAT_CHG/PWR_IN 电平，检测到变化时经消息队列上报 */
+        lumen_pin_check_isr(&woken);
+
+        if (UITaskHandle != NULL)
+        {
+            /* 每秒唤醒 UI 任务：推进自动息屏/时钟，并刷新电量/温度状态与灯效节拍 */
+            (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_RTC_TICK, eSetBits, &woken);
+        }
     }
     portYIELD_FROM_ISR(woken);
+}
+
+/* RTC 中断上下文：采样四路状态引脚，与上次快照比较；
+ * 有变化时向 sys_evt_queue 投入“请重新采样”事件并唤醒 UI 任务。 */
+static void lumen_pin_check_isr(BaseType_t *woken)
+{
+    uint8_t pins = SysState_ReadPins();
+
+    if (pins == s_pin_snapshot)
+    {
+        return;
+    }
+    s_pin_snapshot = pins;
+    if (!s_pin_snapshot_ready)
+    {
+        return;
+    }
+    if (sys_evt_queue != NULL)
+    {
+        uint32_t evt = SYS_STATE_EVT_PIN_POLL;
+        BaseType_t qw = pdFALSE;
+
+        if (xQueueSendFromISR(sys_evt_queue, &evt, &qw) == pdPASS)
+        {
+            if (qw != pdFALSE)
+            {
+                *woken = pdTRUE;
+            }
+        }
+    }
+    if (UITaskHandle != NULL)
+    {
+        (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_SYS_EVT, eSetBits, woken);
+    }
 }
 
 /* ================================================================ 日志 */
@@ -251,20 +326,34 @@ static bool port_rtc_get(void *ctx, lm_datetime_t *dt)
     return true;
 }
 
-/* 设置项持久化：当前先用空实现（后续可接入 eeprom_app）。 */
+/* 设置项持久化：开机从内部 Flash 末尾扇区读取（无有效记录则保持默认值）；
+ * 运行中不写 Flash，统一在关机前比较有差异才保存（避免运行期擦写与掉电写坏）。 */
 static bool port_settings_load(void *ctx, int32_t *v, int n)
 {
     (void)ctx;
-    (void)v;
     (void)n;
-    return false;
+    return (SettingsStore_Load(v, S_COUNT) > 0);
 }
 
 static void port_settings_save(void *ctx, const int32_t *v, int n)
 {
+    /* 延迟到 Power_App_Off 前的 pre-off 回调统一保存（只在有差异时写 Flash） */
     (void)ctx;
     (void)v;
     (void)n;
+}
+
+/* 关机前回调：比较当前设置与上次保存值，有差异才写入内部 Flash 末尾扇区 */
+static void lumen_save_settings_before_off(void)
+{
+    int rc;
+
+    if (!s_ready)
+    {
+        return;
+    }
+    rc = SettingsStore_Save(s_ui.settings.v, S_COUNT);
+    log_printf("[SET] flush on power off rc=%d\r\n", rc);
 }
 
 /* ================================================================ 对外接口 */
@@ -360,6 +449,184 @@ void Lumen_HandleKeyEvent(const key_event_t *evt)
     lm_ui_post(&s_ui, key, kind);
 }
 
+/* ================================================================ 系统状态/提示/灯效 */
+/* 待显示提示入队：息屏/关机过渡期间直接丢弃（状态仍会被记录、灯效仍会更新）。 */
+static void lumen_notice_push(const char *text, uint8_t icon)
+{
+    uint8_t idx;
+
+    if ((text == NULL) || (s_ui.power != LM_PWR_ON))
+    {
+        log_printf("[SYS] notice skipped: %s\r\n", (text != NULL) ? text : "?");
+        return;
+    }
+    if (s_notice_count >= LUMEN_NOTICE_MAX)
+    {
+        /* 队列满：丢最旧一条，保留最新提示 */
+        s_notice_head = (uint8_t)((s_notice_head + 1U) % LUMEN_NOTICE_MAX);
+        s_notice_count--;
+    }
+    idx = (uint8_t)((s_notice_head + s_notice_count) % LUMEN_NOTICE_MAX);
+    s_notice_q[idx].text = text;
+    s_notice_q[idx].icon = icon;
+    s_notice_count++;
+}
+
+/* 提示出队显示：两条提示至少间隔 LUMEN_NOTICE_SPACING_MS，避免互相覆盖。 */
+static void lumen_notice_service(void)
+{
+    lumen_notice_t n;
+
+    if (s_notice_count == 0U)
+    {
+        return;
+    }
+    if (s_ui.power != LM_PWR_ON)
+    {
+        s_notice_head = 0U;
+        s_notice_count = 0U;
+        return;
+    }
+    if ((int32_t)(s_ui.ms - s_notice_next_ms) < 0)
+    {
+        return;
+    }
+    n = s_notice_q[s_notice_head];
+    s_notice_head = (uint8_t)((s_notice_head + 1U) % LUMEN_NOTICE_MAX);
+    s_notice_count--;
+    lm_toast(&s_ui, n.text, (lm_icon_t)n.icon);
+    s_notice_next_ms = s_ui.ms + LUMEN_NOTICE_SPACING_MS;
+}
+
+/* 状态/操作事件位 -> 界面弹窗文案（英文源串，由 Lumen 文本层翻译）。 */
+static void lumen_notify_events(uint32_t evts)
+{
+    static const struct
+    {
+        uint32_t    bit;
+        const char *text;
+        uint8_t     icon;
+    } k_map[] = {
+        { SYS_STATE_EVT_USB_IN,        "Power connected",        (uint8_t)LM_ICON_CHECK },
+        { SYS_STATE_EVT_USB_OUT,       "Power removed",          (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_CHG_START,     "Charging",               (uint8_t)LM_ICON_CHECK },
+        { SYS_STATE_EVT_CHG_FULL,      "Battery full",           (uint8_t)LM_ICON_CHECK },
+        { SYS_STATE_EVT_BT_CONNECT,    "Bluetooth connected",    (uint8_t)LM_ICON_CHECK },
+        { SYS_STATE_EVT_BT_DISCONNECT, "Bluetooth disconnected", (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_BAT_LOW,       "Low battery",            (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HIGH_TEMP,     "High temperature",       (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HINT_PLAY,     "Play",                   (uint8_t)LM_ICON_CHECK },
+        { SYS_STATE_EVT_HINT_PAUSE,    "Pause",                  (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HINT_PREV,     "Previous",               (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HINT_NEXT,     "Next",                   (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HINT_VOL_UP,   "Volume +",               (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HINT_VOL_DOWN, "Volume -",               (uint8_t)LM_ICON_INFO  },
+    };
+    sys_state_t st;
+    uint32_t i;
+
+    if (evts == 0U)
+    {
+        return;
+    }
+    SysState_Get(&st);
+    for (i = 0U; i < (uint32_t)(sizeof(k_map) / sizeof(k_map[0])); i++)
+    {
+        if ((evts & k_map[i].bit) == 0U)
+        {
+            continue;
+        }
+        /* 充电中不提示低电量：电池图标此时显示充电动画 */
+        if ((k_map[i].bit == SYS_STATE_EVT_BAT_LOW) && st.battery.charging)
+        {
+            continue;
+        }
+        lumen_notice_push(k_map[i].text, k_map[i].icon);
+    }
+    log_printf("[SYS] evt=0x%08lX usb=%u chg=%u bt=%u/%u mp3=%u/%u\r\n",
+               (unsigned long)evts,
+               st.battery.usb_in ? 1U : 0U,
+               st.battery.charging ? 1U : 0U,
+               st.bt.connected ? 1U : 0U,
+               st.bt.playing ? 1U : 0U,
+               st.mp3.playing ? 1U : 0U,
+               st.mp3.paused ? 1U : 0U);
+}
+
+/* 消费 sys_evt_queue：处理中断上报的引脚变化与按键提示事件。 */
+static void lumen_process_sys_events(void)
+{
+    uint32_t mask;
+    uint32_t evts = 0U;
+
+    while ((sys_evt_queue != NULL) && (xQueueReceive(sys_evt_queue, &mask, 0U) == pdPASS))
+    {
+        if ((mask & SYS_STATE_EVT_PIN_POLL) != 0U)
+        {
+            evts |= SysState_ApplyPins();
+        }
+        evts |= (mask & ~SYS_STATE_EVT_PIN_POLL);
+    }
+    if (evts != 0U)
+    {
+        lumen_notify_events(evts);
+    }
+}
+
+/* 同步 MusicMgr 播放状态与屏幕状态到系统状态结构体。 */
+static void lumen_sync_playback_state(void)
+{
+    MusicState_t st;
+
+    MusicMgr_GetState(&st);
+    SysState_UpdateMp3((st.playing && !st.paused), (st.playing && st.paused));
+    SysState_UpdateScreen((s_ui.power == LM_PWR_ON), s_ui.dimmed);
+}
+
+/* 根据状态仲裁目标灯效，仅在变化时通过 LED_cmd_queue 通知 LEDTask 执行。 */
+static void lumen_update_led(void)
+{
+    LED_EVT_t evt = SysState_ComputeLed(AudioSource_IsBt());
+
+    if ((uint8_t)evt == s_led_applied)
+    {
+        return;
+    }
+    s_led_applied = (uint8_t)evt;
+    if (LED_cmd_queue == NULL)
+    {
+        return;
+    }
+    if (xQueueSend(LED_cmd_queue, &evt, 0) != pdPASS)
+    {
+        LED_EVT_t stale;
+
+        (void)xQueueReceive(LED_cmd_queue, &stale, 0);
+        (void)xQueueSend(LED_cmd_queue, &evt, 0);
+    }
+    log_printf("[SYS] led evt=%u\r\n", (unsigned)evt);
+}
+
+/* 任务上下文投递系统提示/事件位掩码到 UI 任务。 */
+void Lumen_PostSystemHint(uint32_t evt_mask)
+{
+    uint32_t stale;
+
+    if ((evt_mask == 0U) || (sys_evt_queue == NULL))
+    {
+        return;
+    }
+    if (xQueueSend(sys_evt_queue, &evt_mask, 0U) != pdPASS)
+    {
+        (void)xQueueReceive(sys_evt_queue, &stale, 0U);
+        (void)xQueueSend(sys_evt_queue, &evt_mask, 0U);
+    }
+    if (UITaskHandle != NULL)
+    {
+        (void)xTaskNotify(UITaskHandle, UI_NOTIFY_SYS_EVT, eSetBits);
+    }
+}
+
 int Lumen_PortInit(void)
 {
     lm_port_t port = {0};
@@ -409,7 +676,19 @@ int Lumen_PortInit(void)
     ST7305_DisplayOn(true);
     app_start(&s_ui);
 
+    /* 初始化系统状态基线：读取 4 路状态引脚当前电平填充电池/蓝牙状态，不产生提示事件；
+     * 同时记录引脚快照供 RTC 1Hz 中断做变化检测。 */
+    SysState_Init();
+    SysState_InitFromPins();
+    taskENTER_CRITICAL();
+    s_pin_snapshot = SysState_ReadPins();
+    s_pin_snapshot_ready = true;
+    taskEXIT_CRITICAL();
+
     s_ready = true;
+    lumen_sync_playback_state();
+    lumen_update_led();
+    Power_App_SetPreOffHook(lumen_save_settings_before_off);
     lumen_log("[LUMEN] st7305 %dx%d init ok, keys_raw=0x%02X",
               (int)ST7305_LANDSCAPE_WIDTH, (int)ST7305_LANDSCAPE_HEIGHT,
               (unsigned)port_keys(NULL));
@@ -483,10 +762,36 @@ uint32_t Lumen_PortNextWakeMs(void)
     }
     if (s_ui.power != LM_PWR_OFF)
     {
+        /* 转场/弹窗动画进行中：保持满帧 */
+        if (s_ui.tr.active || (s_ui.nov > 0U))
+        {
+            return LUMEN_TASK_PERIOD_MS;
+        }
+        /* 有待显示提示时按提示间隔唤醒（多条状态提示依次弹出） */
+        if ((s_notice_count > 0U) && (s_ui.power == LM_PWR_ON))
+        {
+            int32_t due = (int32_t)(s_notice_next_ms - s_ui.ms);
+
+            if (due > 0)
+            {
+                return ((uint32_t)due < LUMEN_NOTICE_SPACING_MS) ? (uint32_t)due : LUMEN_NOTICE_SPACING_MS;
+            }
+            return 50U;
+        }
+        /* 充电中：驱动电池充电动画（同时保持页面动画约 20fps） */
+        if (SysState_Charging())
+        {
+            return LUMEN_CHARGING_WAKE_MS;
+        }
+        /* 低电量：驱动电池图标 500ms 闪烁 */
+        if (SysState_BatteryAnimating())
+        {
+            return LUMEN_LOWBAT_WAKE_MS;
+        }
         /* 动画/转场/亮屏过渡期按帧率推进，静止亮屏时每秒醒来检查时钟与自动息屏 */
         return lm_ui_idle(&s_ui) ? 1000U : LUMEN_TASK_PERIOD_MS;
     }
-    /* 息屏：仅在 U 盘模式需要每秒同步一次开关状态，否则等待按键/音乐事件通知 */
+    /* 息屏：仅在 U 盘模式需要每秒同步一次开关状态，否则等待按键/音乐/RTC 通知 */
     return (lm_setting(&s_ui, S_USB) != 0) ? 1000U : 0xFFFFFFFFUL;
 }
 
@@ -511,6 +816,29 @@ void Lumen_Tick(void)
         lm_setting_set(&s_ui, S_USB, 0);
         StorageTask_ResumeFromUsb();
     }
+    /* 系统状态：处理 RTC 中断上报的引脚变化与按键操作提示（sys_evt_queue） */
+    lumen_process_sys_events();
+    /* 每秒（RTC 1Hz 计数变化）兜底采样状态引脚并刷新电池/温度状态：
+     * 低电量、高温判定与提示事件。息屏期间同样运行（RTC 1Hz 通知唤醒 UI）。 */
+    {
+        static uint32_t s_last_state_sec = 0xFFFFFFFFUL;
+        uint32_t rtc_sec = s_rtc_1hz_count;
+
+        if (rtc_sec != s_last_state_sec)
+        {
+            uint32_t evts;
+            /* 传感器尚未完成首次采样（电压为 0）时用中性电量，避免上电误报低电量 */
+            float soc = (g_sensors_battery.voltage > 0.0f) ? g_sensors_battery.soc : 50.0f;
+
+            s_last_state_sec = rtc_sec;
+            evts = SysState_ApplyPins();
+            evts |= SysState_ApplyEnv(soc, g_sensors_environment.temp);
+            if (evts != 0U)
+            {
+                lumen_notify_events(evts);
+            }
+        }
+    }
     /* 消费解码/存储事件，驱动播放状态机（自动下一曲等） */
     MusicMgr_Tick();
     {
@@ -529,6 +857,8 @@ void Lumen_Tick(void)
             }
         }
     }
+    /* 弹出待显示的系统/操作提示（在 lm_ui_tick 前入队，当帧即可渲染） */
+    lumen_notice_service();
     /* 每秒打印自动息屏倒计时（RTC 1Hz 秒计数变化时输出一次） */
     {
         static bool s_log_valid = false;
@@ -579,4 +909,7 @@ void Lumen_Tick(void)
                        (unsigned long)s_ui.idle_mark);
         }
     }
+    /* 同步内部 MP3 播放/屏幕状态，并根据状态变化驱动 LED 灯效（经 LED_cmd_queue 交给 LEDTask） */
+    lumen_sync_playback_state();
+    lumen_update_led();
 }
