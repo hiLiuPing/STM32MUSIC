@@ -212,7 +212,8 @@ TASK ──► (FreeRTOS 队列/信号量/延时)
 - **蓝牙通道播放**：`DAC_CHOOSE=1`、`SYS_CTRL=1`、`DAC_EN=0`、`DAC_RST=1`、`HPEN=1`。
 - 禁止把 `DAC_EN` 拉高播放（拉高后没有数据输出到 DAC）；`HPEN` 拉低即耳放静音、无声音。
 - 上电时序（`user_HardwareInitTask.c`）：先 `DAC_CHOOSE=0`、`SYS_CTRL=0`、`DAC_EN=0`，再 `DAC_RST` 拉低 ≥10ms 后拉高完成硬复位，`HPEN` 默认拉低静音，等 I2S DMA 启动后再由 `DAC_App_SetMute(false)` 拉高。
-- ES9018K2M 上电默认就是最大音量且默认输入格式即 32bit I2S（Reg0x01=0x8C），**运行期不再通过 I2C 配置 DAC**：
-  - 静音/解除静音：`USER/APP/dac_app.c` 直接驱动 `HPEN_Pin`（高=出声，低=静音）；
-  - 音量调节：解码打包阶段在 `user_AudioTask.c` 里做软件数字增益（0~100 → Q15 增益，平方曲线，100=0dB，0=静音）；
-  - `DAC_App_Process()` 保持空实现，不再有 DAC 音量的 I2C 渐变。
+- ES9018K2M 默认最大音量、32bit I2S（Reg0x01=0x8C），**运行期不通过 I2C 配置 DAC**；仅上电时由 `dac_app.c::dac_config_registers_once()` 做一次 best-effort 寄存器配置（失败自动回退默认值）：
+  - `0x01=0x8C`（32bit I2S + 自动输入）、`0x07=0x80`（fast rolloff + 未静音）、`0x0E=0xEA`（`soft_start_on_lock=1`、`mute_on_lock=1`，DPLL 失锁/切歌停时钟时强制静音，消除爆音）、`0x0F/0x10=0x00`（DAC 保持 0dB）；
+  - 静音/解除静音：`USER/APP/dac_app.c::dac_apply_mute()`（仅 MP3 软解通道、任务上下文）：静音先写 DAC 软静音（0x07[1:0]，带斜坡），延时 ~40ms 等斜坡结束再拉低 `HPEN_Pin`；解除先写回未静音值再拉高 `HPEN_Pin`。启动期寄存器配置失败或运行期 I2C 写失败时自动回退为直接切 `HPEN_Pin`（纯 GPIO 行为），静音动作本身不会失败；
+  - 音量调节：解码打包阶段在 `user_AudioTask.c` 里做软件数字增益（0~100 → 线性浮点增益，平方曲线，100=0dB，0=静音）；
+  - `DAC_App_Process()` 保持空实现，不做运行期 I2C 音量渐变。

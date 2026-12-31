@@ -730,15 +730,17 @@ static void audio_update_mute(void)
 
 static void audio_finish_track(bool is_error, int code)
 {
-    AudioBsp_Stop();
-    MusicFFT_Mp3Stop();
-    AudioEQ_Reset();
+    /* 顺序：先切到静音状态并让 DAC 软静音（带斜坡）+ 拉低 HPEN，再停 I2S DMA。
+     * 反过来会在 DAC 仍输出非零电平时骤停 BCLK，产生曲末/异常退出 POP。 */
     s_state = AUDIO_STATE_IDLE;
     s_free_mask = 0U;
     s_prefill = 0U;
     s_eof_seen = false;
     s_drain = 0U;
     audio_update_mute();
+    AudioBsp_Stop();
+    MusicFFT_Mp3Stop();
+    AudioEQ_Reset();
     audio_log_printf("[AUDIO] track finish s=%lu err=%d code=%d ring_min=%lu ring_und=%lu dma_err=%lu i2s_und=%lu\r\n",
                (unsigned long)s_session, is_error ? 1 : 0, code,
                (unsigned long)s_ring_min_used,
@@ -757,14 +759,20 @@ static void audio_finish_track(bool is_error, int code)
 
 static void audio_start_new(const audio_cmd_t *cmd)
 {
-    AudioBsp_Stop();
-    MusicFFT_Mp3Stop();
-    AudioEQ_Reset();
-
     s_session = cmd->session;
     s_track_id = cmd->track_id;
     s_state = AUDIO_STATE_WAIT_START;
     s_paused = false;
+
+    /* 切歌关键顺序：先把状态置为 WAIT_START 并让 DAC 软静音（斜坡淡出）+ 拉低 HPEN，
+     * 等输出真正静默后再停 I2S DMA。若先停 I2S，BCLK 在输出非零电平时骤停，
+     * 即使 0x0E 的 mute_on_lock 生效也需要失锁检测时间，耳放端仍会听到“啪”的切歌 POP。 */
+    audio_update_mute();
+
+    AudioBsp_Stop();
+    MusicFFT_Mp3Stop();
+    AudioEQ_Reset();
+
     s_prefill = 0U;
     s_eof_seen = false;
     s_drain = 0U;
@@ -810,7 +818,6 @@ static void audio_start_new(const audio_cmd_t *cmd)
     /* 重置 minimp3 解码器（清除上一曲残留的位池/IMDCT 重叠/QMF 状态） */
     memset(&s_decoder, 0, sizeof(s_decoder));
     mp3dec_init(&s_decoder);
-    audio_update_mute();        /* WAIT_START 状态保持静音，直到 DMA 真正启动 */
     audio_log_printf("[AUD] new s=%lu trk=%lu vol=%u ring_s=%lu\r\n",
                (unsigned long)s_session, (unsigned long)s_track_id,
                (unsigned)DAC_App_GetVolume(), (unsigned long)AudioRing_Session());
@@ -818,16 +825,17 @@ static void audio_start_new(const audio_cmd_t *cmd)
 
 static void audio_stop(void)
 {
-    AudioBsp_Stop();
-    MusicFFT_Mp3Stop();
-    AudioEQ_Reset();
     s_state = AUDIO_STATE_IDLE;
     s_prefill = 0U;
     s_free_mask = 0U;
     s_eof_seen = false;
     s_drain = 0U;
     s_paused = false;
+    /* 先静音再停 I2S，避免停时钟 POP */
     audio_update_mute();
+    AudioBsp_Stop();
+    MusicFFT_Mp3Stop();
+    AudioEQ_Reset();
 }
 
 /* 预填充两个半区后启动 DMA；等待环形缓冲数据时保持 WAIT_START 状态 */
@@ -952,10 +960,15 @@ static void audio_prefill_step(void)
             audio_finish_track(true, -44);
             return;
         }
+        /* 置 PLAYING 并清半区标记后先等 DAC DPLL 对刚启动的 I2S 时钟锁定，再解除静音/拉高 HPEN：
+         * 失锁期间 0x0E 的 soft_start_on_lock 把 DAC 输出强制拉低，若耳放已使能（HPEN 高），
+         * 锁定瞬间从低电平恢复会产生轻微“哒”声。等待期间 DMA 中断照常记录半区完成
+         * （等待时间 < DMA 缓冲 42~46ms），返回主循环后正常补数，不会丢半区。 */
         s_state = AUDIO_STATE_PLAYING;
         s_free_mask = 0U;
         s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-        audio_update_mute();    /* 先启动 I2S DMA 再解除静音（HPEN 拉高），避免启动瞬间杂音与静默错位 */
+        (void)DAC_App_WaitLock(30U);
+        audio_update_mute();    /* 锁定后再解除静音（软静音复位 + HPEN 拉高） */
         audio_log_printf("[AUD] playing s=%lu rate=%lu vol=%u gain_milli=%lu pk=%lu raw=%lu\r\n",
                    (unsigned long)s_session, (unsigned long)s_sample_rate,
                    (unsigned)vol, (unsigned long)gain_milli,

@@ -9,6 +9,7 @@
 #include "music_app.h"
 #include "sys_state_app.h"
 #include "lumen_port.h"
+#include "user_AppDataTask.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 
@@ -167,6 +168,12 @@ void KeyManllegeTask(void *argument)
 
         /* 任意按键操作（含息屏唤醒键）都刷新定时关机倒计时 */
         Lumen_TimerOff_Activity();
+
+        /* 任意按键单击 -> 开启/刷新陀螺仪手势有效窗口（2s），由 AppDataTask 维护 */
+        if ((key_event.type == KEY_EVT_CLICK) && (AppDataTaskHandle != NULL))
+        {
+            (void)xTaskNotify(AppDataTaskHandle, APPDATA_NOTIFY_KEY_CLICK, eSetBits);
+        }
 
         /* 息屏/变暗/亮屏过渡期间：任意按键先用于点亮屏幕，本次事件只送 UI
          * 由 LUMEN 消费为唤醒，不触发蓝牙音乐控制或 LED 等业务分发。 */

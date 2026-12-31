@@ -24,6 +24,20 @@
  * 其它任务也可通过 xTaskNotify(AppDataTaskHandle, ..., eSetBits) 立即唤醒采样。
  */
 
+/* 陀螺仪手势有效窗口：任意按键单击后 2s 内有效；手势命令成功下发后刷新。
+ * 仅在 AppDataTask 内读写（KeyManllegeTask 通过 APPDATA_NOTIFY_KEY_CLICK 通知）。 */
+static TickType_t s_gyro_window_tick = 0U;
+static bool s_gyro_window_valid = false;
+
+static bool AppData_GyroWindowValid(TickType_t now)
+{
+    if (!s_gyro_window_valid)
+    {
+        return false;
+    }
+    return (TickType_t)(now - s_gyro_window_tick) <= pdMS_TO_TICKS(APPDATA_GYRO_WINDOW_MS);
+}
+
 /* 陀螺仪控制生效条件：屏幕点亮 且 当前音源正在播放音乐
  * （蓝牙音源看 MUSIC_ON 引脚派生的 bt.playing；内部软解看 MusicMgr 状态 mp3.playing）。 */
 static bool AppData_GyroControlActive(bool screen_on)
@@ -130,8 +144,12 @@ void AppDataTask(void *argument)
                     if (tilt != MSG_TILT_NONE)
                     {
                         if (AppData_GyroControlActive(screen_on) &&
+                            AppData_GyroWindowValid(now) &&
                             AppData_PostGyroMediaCmd(tilt))
                         {
+                            /* 手势命令发送成功：刷新 2s 有效窗口 */
+                            s_gyro_window_tick = now;
+                            s_gyro_window_valid = true;
                             log_printf("[IMU] gyro tilt=%d -> media cmd\r\n", (int)tilt);
                         }
                         else
@@ -206,6 +224,12 @@ void AppDataTask(void *argument)
         {
             notify_bits = 0U;
             (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &notify_bits, (TickType_t)(next - now));
+            /* 任意按键单击：开启/刷新陀螺仪手势有效窗口（2s） */
+            if ((notify_bits & APPDATA_NOTIFY_KEY_CLICK) != 0U)
+            {
+                s_gyro_window_tick = xTaskGetTickCount();
+                s_gyro_window_valid = true;
+            }
         }
         else
         {
