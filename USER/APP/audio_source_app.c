@@ -4,6 +4,7 @@
 #include "task.h"
 
 #include "dac_app.h"
+#include "bt_autooff_app.h"
 #include "log.h"
 #include "music_fft_app.h"
 #include "music_manager.h"
@@ -59,6 +60,7 @@ int AudioSource_Set(uint8_t source)
         }
 
         s_source = (uint8_t)AUDIO_SRC_BT;
+        BtAutoOff_BtSourceEntered();    /* 重新进入蓝牙模式：解除自动关闭锁存并重新监测 */
         log_printf("[SRC] -> BT external input\r\n");
     }
     else

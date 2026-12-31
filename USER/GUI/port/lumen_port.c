@@ -37,6 +37,8 @@
 #include "app_shutdown.h"
 #include "fw_info.h"
 #include "settings_store_app.h"
+#include "bt_autooff_app.h"
+#include "low_power_bsp.h"
 #include "font_ext.h"
 #include "power_app.h"
 #include "lm_config.h"
@@ -90,6 +92,18 @@ static volatile bool    s_pin_snapshot_ready;
 /* 当前已下发的 LED 灯效（0xFF = 尚未下发，确保首次同步必发一条） */
 static uint8_t s_led_applied = 0xFFU;
 
+/* 蓝牙模式 STOP 睡眠状态（RTC/EXTI 中断与 UI 任务共享的短标志） */
+static volatile bool s_stop_active;
+static volatile bool s_stop_wake_screen;    /* 按键唤醒或 MUSIC_ON/CONNECT 由高变低：退出 STOP 并亮屏 */
+static volatile bool s_stop_need_exit;      /* 定时关机/蓝牙自动关闭等到期：退出 STOP 让 UI 处理 */
+
+/* STOP 期间 RTC 唤醒由 1Hz 临时提高到约 25Hz（DIV16 2048Hz / 82）：
+ * 用于 40ms 级轮询 SW(PA0，与 KEY_LEFT 共用 EXTI0 无法配边沿中断) 与引脚状态，
+ * 每 25 个子节拍累积为约 1.001s 再执行 1Hz 逻辑，退出 STOP 后恢复 1Hz。 */
+#define LUMEN_STOP_SUB_PER_SEC      25U
+#define LUMEN_STOP_WUT_COUNTER      81U     /* (81+1)/2048Hz ≈ 40.04ms，25 拍 ≈ 1.001s */
+static volatile uint32_t s_stop_subticks;
+
 /* 待显示的界面提示队列：多个状态同时变化（如插入电源+开始充电）时依次弹出，
  * 避免后一条 toast 立即覆盖前一条。 */
 #define LUMEN_NOTICE_MAX          4U
@@ -121,7 +135,7 @@ static uint8_t        s_notice_head;
 static uint8_t        s_notice_count;
 static uint32_t       s_notice_next_ms;
 
-static void lumen_pin_check_isr(BaseType_t *woken);
+static void lumen_pin_check_isr(uint8_t pins, BaseType_t *woken);
 
 /* ================================================================ RTC 1Hz 唤醒 */
 /* MX_RTC_Init 配置的 RTC 唤醒定时器（1Hz）每来一次中断计数 +1；
@@ -131,6 +145,20 @@ void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
     BaseType_t woken = pdFALSE;
 
     (void)hrtc;
+    /* STOP 期间 25Hz 子节拍：只检测按键与引脚电平变化，满 25 拍才执行 1Hz 逻辑 */
+    if (s_stop_active)
+    {
+        s_stop_subticks++;
+        if (s_stop_subticks < LUMEN_STOP_SUB_PER_SEC)
+        {
+            uint8_t pins = SysState_ReadPins();
+
+            lumen_pin_check_isr(pins, &woken);
+            portYIELD_FROM_ISR(woken);
+            return;
+        }
+        s_stop_subticks = 0U;
+    }
     s_rtc_1hz_count++;
 
     /* 定时关机到期：即使屏幕已关闭也唤醒 UI 任务执行关机 */
@@ -138,6 +166,7 @@ void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
     {
         s_timer_armed = false;
         s_timer_expired = true;
+        s_stop_need_exit = true;
         if (UITaskHandle != NULL)
         {
             (void)xTaskNotifyFromISR(UITaskHandle, UI_NOTIFY_TIMER_OFF, eSetBits, &woken);
@@ -146,8 +175,17 @@ void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
 
     if (s_ready)
     {
-        /* 1Hz 读取 CONNECT/MUSIC_ON/BAT_CHG/PWR_IN 电平，检测到变化时经消息队列上报 */
-        lumen_pin_check_isr(&woken);
+        uint8_t pins = SysState_ReadPins();
+
+        /* 1Hz 读取 CONNECT/MUSIC_ON/BAT_CHG/PWR_IN 电平，检测到变化时经消息队列上报；
+         * STOP 模式下同时检测 MUSIC_ON/CONNECT 由高变低与任意按键按下，退出 STOP 并亮屏。 */
+        lumen_pin_check_isr(pins, &woken);
+
+        /* 蓝牙自动关闭倒计时（1Hz，STOP 模式下同样运行）：到期时退出 STOP 让 UI 处理 */
+        if (BtAutoOff_1HzIsr(pins, AudioSource_IsBt()))
+        {
+            s_stop_need_exit = true;
+        }
 
         if (UITaskHandle != NULL)
         {
@@ -160,10 +198,25 @@ void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
 
 /* RTC 中断上下文：采样四路状态引脚，与上次快照比较；
  * 有变化时向 sys_evt_queue 投入“请重新采样”事件并唤醒 UI 任务。 */
-static void lumen_pin_check_isr(BaseType_t *woken)
+static void lumen_pin_check_isr(uint8_t pins, BaseType_t *woken)
 {
-    uint8_t pins = SysState_ReadPins();
+    if (s_stop_active)
+    {
+        uint8_t prev = s_pin_snapshot;
 
+        /* 蓝牙播放中息屏进入 STOP：MUSIC_ON/CONNECT 任意一个由高变低即退出并亮屏 */
+        if ((((prev & SYS_PIN_BT_PLAY) != 0U) && ((pins & SYS_PIN_BT_PLAY) == 0U)) ||
+            (((prev & SYS_PIN_BT_CONNECT) != 0U) && ((pins & SYS_PIN_BT_CONNECT) == 0U)))
+        {
+            s_stop_wake_screen = true;
+        }
+        /* SW(PA0) 与 KEY_LEFT(PC0) 共用 EXTI0，无法同时做边沿唤醒：
+         * SW 在这里通过 STOP 25Hz / 正常 1Hz 轮询兜底 */
+        if (LowPower_BspStopAnyKeyPressed())
+        {
+            s_stop_wake_screen = true;
+        }
+    }
     if (pins == s_pin_snapshot)
     {
         return;
@@ -536,6 +589,7 @@ static void lumen_notify_events(uint32_t evts)
         { SYS_STATE_EVT_HINT_NEXT,     "Next",                   (uint8_t)LM_ICON_INFO  },
         { SYS_STATE_EVT_HINT_VOL_UP,   "Volume +",               (uint8_t)LM_ICON_INFO  },
         { SYS_STATE_EVT_HINT_VOL_DOWN, "Volume -",               (uint8_t)LM_ICON_INFO  },
+        { SYS_STATE_EVT_HINT_BT_OFF,   "Bluetooth off",          (uint8_t)LM_ICON_INFO  },
     };
     sys_state_t st;
     uint32_t i;
@@ -883,6 +937,117 @@ uint32_t Lumen_PortNextWakeMs(void)
     return (lm_setting(&s_ui, S_USB) != 0) ? 1000U : 0xFFFFFFFFUL;
 }
 
+/* 蓝牙自动关闭定时到期处理（仅 UI 任务）：关闭蓝牙模块并切回 MP3 音源。
+ * 通过设置项 S_AUDIO_SRC 的观察者调用 AudioSource_Set(MP3)：
+ * 停蓝牙频谱 I2S3、SYS_CTRL 拉低断开蓝牙模块电源、恢复 MP3 通道并静音耳放。 */
+static void lumen_apply_bt_auto_off(void)
+{
+    log_printf("[BT] auto off timeout -> close bluetooth\r\n");
+    if (lm_setting(&s_ui, S_AUDIO_SRC) != 0)
+    {
+        lm_setting_set(&s_ui, S_AUDIO_SRC, 0);
+    }
+    Lumen_PostSystemHint(SYS_STATE_EVT_HINT_BT_OFF);
+}
+
+/* 当前是否满足进入 STOP 的条件：
+ *   - 屏幕已完全关闭（LM_PWR_OFF，含自动息屏/手动息屏）；
+ *   - 蓝牙音源模式且 MUSIC_ON 引脚为高（蓝牙正在播放音乐）；
+ *   - 未处于 U 盘模式/低电量待关机等不能冻结 CPU 的场景。 */
+static bool lumen_stop_allowed(void)
+{
+    sensor_snapshot_t snap;
+
+    if (!s_ready || (s_ui.power != LM_PWR_OFF))
+    {
+        return false;
+    }
+    if (!AudioSource_IsBt())
+    {
+        return false;
+    }
+    if (HAL_GPIO_ReadPin(MUSIC_ON_GPIO_Port, MUSIC_ON_Pin) != GPIO_PIN_SET)
+    {
+        return false;
+    }
+    if ((lm_setting(&s_ui, S_USB) != 0) || (USB_MSC_App_IsEnabled() != 0))
+    {
+        return false;
+    }
+    if (s_lowbat_off_armed)
+    {
+        return false;
+    }
+    /* 电压已接近安全关机门限时不进 STOP，保留低电量关机保护 */
+    Sensors_GetSnapshot(&snap);
+    if ((snap.voltage > 2.5f) && (snap.voltage <= LUMEN_LOWBAT_OFF_VOLTAGE))
+    {
+        return false;
+    }
+    return true;
+}
+
+/* 进入 STOP 低功耗模式并等待唤醒：
+ *   - 唤醒源 1：PC0/PC1/PC2（LEFT/OK/RIGHT）下降沿 EXTI，立即退出并亮屏（SW 由 RTC 1Hz 轮询兜底）；
+ *   - 唤醒源 2：RTC 1Hz 每拍检测到 MUSIC_ON 或 CONNECT 由高变低，退出并亮屏；
+ *   - 唤醒源 3：定时关机/蓝牙自动关闭到期，退出让 UI 任务处理（不点亮屏幕）。 */
+static void lumen_enter_stop(void)
+{
+    bool key_wake = false;
+
+    log_printf("[STOP] enter\r\n");
+    s_stop_wake_screen = false;
+    s_stop_need_exit = false;
+
+    /* RTC 唤醒临时提高到 ~25Hz 以便 40ms 级轮询 SW 按键与引脚变化 */
+    s_stop_subticks = 0U;
+    (void)HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, LUMEN_STOP_WUT_COUNTER,
+                                      RTC_WAKEUPCLOCK_RTCCLK_DIV16);
+    s_stop_active = true;
+
+    LowPower_BspStopBegin();
+
+    /* LED 在 STOP 下 TIM2 PWM 冻结，先熄灭避免常亮耗电；退出后恢复灯效。
+     * 放在 StopBegin 之后（SysTick 中断已关闭），避免与 LEDTask 并发操作 PWM。 */
+    RGB_Stop(&rgb);
+    LED_App_Update();
+
+    for (;;)
+    {
+        LowPower_BspStopWait();
+        if (LowPower_BspStopKeyWakePending())
+        {
+            key_wake = true;
+            s_stop_wake_screen = true;
+        }
+        if (s_stop_wake_screen || s_stop_need_exit)
+        {
+            break;
+        }
+    }
+    s_stop_active = false;
+    LowPower_BspStopEnd();
+
+    /* 恢复 1Hz RTC 唤醒节拍 */
+    s_stop_subticks = 0U;
+    (void)HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, 0U, RTC_WAKEUPCLOCK_CK_SPRE_16BITS);
+
+    log_printf("[STOP] exit key=%u pin=%u need=%u\r\n",
+               (unsigned)(key_wake ? 1U : 0U),
+               (unsigned)(s_stop_wake_screen ? 1U : 0U),
+               (unsigned)(s_stop_need_exit ? 1U : 0U));
+
+    /* 恢复 LED 状态（LEDTask 收到命令后重新开始当前灯效） */
+    s_led_applied = 0xFFU;
+    lumen_update_led();
+
+    if (s_stop_wake_screen)
+    {
+        lm_wake(&s_ui);
+        lm_activity(&s_ui);
+    }
+}
+
 void Lumen_Tick(void)
 {
     if (!s_ready)
@@ -891,6 +1056,11 @@ void Lumen_Tick(void)
     }
     /* 先收外置字库回传的字形，保证本帧渲染即可用上新字形 */
     FontExt_Poll();
+    /* 蓝牙自动关闭定时到期：关闭蓝牙模块并切回 MP3 音源 */
+    if (BtAutoOff_TakeExpired())
+    {
+        lumen_apply_bt_auto_off();
+    }
     /* 定时关机到期：执行关机并退出（Power_App_Off 会切断供电） */
     if (Lumen_TimerOff_TakeExpired())
     {
@@ -989,4 +1159,26 @@ void Lumen_Tick(void)
     /* 同步内部 MP3 播放/屏幕状态，并根据状态变化驱动 LED 灯效（经 LED_cmd_queue 交给 LEDTask） */
     lumen_sync_playback_state();
     lumen_update_led();
+
+    /* 蓝牙播放（MUSIC_ON 高）且息屏后进入 STOP 低功耗模式：
+     * 蓝牙音频为模块直通 DAC，MCU 停机不影响继续播放；
+     * 唤醒条件见 lumen_enter_stop()。 */
+    if (lumen_stop_allowed())
+    {
+        lumen_enter_stop();
+        if (s_stop_need_exit)
+        {
+            /* STOP 期间到期的事件：退出后立即处理 */
+            if (Lumen_TimerOff_TakeExpired())
+            {
+                log_printf("[PWR] timer off\r\n");
+                Power_App_Off();
+                return;
+            }
+            if (BtAutoOff_TakeExpired())
+            {
+                lumen_apply_bt_auto_off();
+            }
+        }
+    }
 }

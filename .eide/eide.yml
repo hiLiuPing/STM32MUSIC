@@ -51,6 +51,7 @@ virtualFolder:
                 - path: USER/BSP/es9018k2m_reg.c
                 - path: USER/BSP/i2s3_rx_bsp.c
                 - path: USER/BSP/internal_flash.c
+                - path: USER/BSP/low_power_bsp.c
               folders: []
             - name: APP
               files:
@@ -66,6 +67,7 @@ virtualFolder:
                 - path: USER/APP/music_manager.c
                 - path: USER/APP/power_app.c
                 - path: USER/APP/audio_source_app.c
+                - path: USER/APP/bt_autooff_app.c
                 - path: USER/APP/music_app.c
                 - path: USER/APP/music_fft_app.c
                 - path: USER/APP/audio_eq_app.c

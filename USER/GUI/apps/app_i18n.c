@@ -28,6 +28,7 @@ static const i18n_pair_t s_zh[] = {
     { "Time",                           "时间" },
     { "Timer off",                      "定时关机" },
     { "Auto sleep",                     "自动息屏" },
+    { "BT auto off",                    "蓝牙定时关闭" },
     { "Language",                       "语言" },
     { "USB storage",                    "U盘模式" },
     { "Display",                        "显示" },
@@ -112,6 +113,7 @@ static const i18n_pair_t s_zh[] = {
     { "High temperature",               "温度过高" },
     { "Bluetooth connected",            "蓝牙已连接" },
     { "Bluetooth disconnected",         "蓝牙已断开" },
+    { "Bluetooth off",                  "蓝牙已关闭" },
 
     /* ---- Music 设置面板 ---- */
     { "MUSIC SETTINGS",                 "音乐设置" },

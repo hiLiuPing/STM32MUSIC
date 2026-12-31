@@ -55,6 +55,7 @@ extern "C" {
 #define SYS_STATE_EVT_HINT_NEXT      (1UL << 15)
 #define SYS_STATE_EVT_HINT_VOL_UP    (1UL << 16)
 #define SYS_STATE_EVT_HINT_VOL_DOWN  (1UL << 17)
+#define SYS_STATE_EVT_HINT_BT_OFF    (1UL << 18)   /* 蓝牙自动关闭定时到期 */
 
 /* 中断 -> UI：引脚电平发生变化，UI 需重新采样并派生具体事件 */
 #define SYS_STATE_EVT_PIN_POLL       (1UL << 31)

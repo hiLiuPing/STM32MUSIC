@@ -14,6 +14,7 @@ enum {
     S_VOLUME,
     S_AUDIO_SRC,
     S_TIMER_OFF,
+    S_BT_AUTO_OFF,               /* 蓝牙自动关闭时间（秒，30~600，步进 30） */
     S_LANGUAGE,
     S_EQ_PRESET,                 /* 均衡器预设 audio_eq_preset_t */
     S_EQ_BAND0,                  /* 自定义 EQ 10 段增益(dB)，依次 S_EQ_BAND0..S_EQ_BAND0+9 */

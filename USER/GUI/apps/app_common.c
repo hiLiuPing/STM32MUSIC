@@ -8,6 +8,7 @@
 #include "music_manager.h"
 #include "audio_eq_app.h"
 #include "audio_source_app.h"
+#include "bt_autooff_app.h"
 #include "lumen_port.h"
 #include "sensors_app.h"
 #include "sys_state_app.h"
@@ -39,6 +40,7 @@ const int32_t app_defaults[S_COUNT] = {
     [S_VOLUME]        = 20,
     [S_AUDIO_SRC]     = 0,      /* 0=内部 MP3 软解，1=外部蓝牙输入 */
     [S_TIMER_OFF]     = 2,      /* 定时关机：1~5 小时，默认 2 小时 */
+    [S_BT_AUTO_OFF]   = 180,    /* 蓝牙自动关闭：30~600 秒，默认 180 秒 */
     [S_LANGUAGE]      = 0,      /* 菜单语言：0=English，1=中文 */
     [S_EQ_PRESET]     = AUDIO_EQ_OFF,
     [S_EQ_BAND0]      = 0,      /* 自定义 EQ 10 段默认平直（其余段由数组默认 0 初始化） */
@@ -134,6 +136,13 @@ static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
         if (h > 5) h = 5;
         Lumen_TimerOff_SetPeriod((uint32_t)h * 3600U);
     }
+    else if (id == S_BT_AUTO_OFF)
+    {
+        int32_t s = new_v;
+        if (s < (int32_t)BT_AUTOOFF_MIN_SEC) s = (int32_t)BT_AUTOOFF_MIN_SEC;
+        if (s > (int32_t)BT_AUTOOFF_MAX_SEC) s = (int32_t)BT_AUTOOFF_MAX_SEC;
+        BtAutoOff_SetTimeout((uint32_t)s);
+    }
     else if (id == S_LANGUAGE)
     {
         /* 切换菜单语言：文本层所有 lm_text/lm_text_w 即时按新语言翻译 */
@@ -202,5 +211,12 @@ void app_init_hooks(lm_ui_t *ui)
         if (h < 1) h = 1;
         if (h > 5) h = 5;
         Lumen_TimerOff_SetPeriod((uint32_t)h * 3600U);
+    }
+    /* 蓝牙自动关闭定时初始化（RTC 1Hz 中断驱动，先于 s_ready 置位） */
+    {
+        int32_t s = lm_setting(ui, S_BT_AUTO_OFF);
+        if (s < (int32_t)BT_AUTOOFF_MIN_SEC) s = (int32_t)BT_AUTOOFF_MIN_SEC;
+        if (s > (int32_t)BT_AUTOOFF_MAX_SEC) s = (int32_t)BT_AUTOOFF_MAX_SEC;
+        BtAutoOff_Init((uint32_t)s);
     }
 }

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "apps.h"
+#include "bt_autooff_app.h"
 #include "data_app.h"
 #include "fw_info.h"
 #include "lm_fonts.h"
@@ -418,6 +419,41 @@ static void fmt_autosleep(lm_ui_t *ui, char *out, int n)
     }
 }
 
+/* ---- BT auto off sheet（30~600s，步进 30s，默认 180s）---------------- */
+static void on_btautooff(lm_ui_t *ui, int32_t v, void *ctx) { (void)ctx; lm_setting_set(ui, S_BT_AUTO_OFF, v); }
+
+static void open_btautooff(lm_menu_t *m, int i)
+{
+    (void)i;
+    int32_t v = lm_setting(m->base.ui, S_BT_AUTO_OFF);
+    if (v < (int32_t)BT_AUTOOFF_MIN_SEC) v = (int32_t)BT_AUTOOFF_MIN_SEC;
+    if (v > (int32_t)BT_AUTOOFF_MAX_SEC) v = (int32_t)BT_AUTOOFF_MAX_SEC;
+    v = ((v + (int32_t)BT_AUTOOFF_STEP_SEC - 1) / (int32_t)BT_AUTOOFF_STEP_SEC) * (int32_t)BT_AUTOOFF_STEP_SEC;
+    if (v > (int32_t)BT_AUTOOFF_MAX_SEC) v = (int32_t)BT_AUTOOFF_MAX_SEC;
+    lm_sheet_desc_t d = { "BT auto off", v, (int32_t)BT_AUTOOFF_MIN_SEC,
+                          (int32_t)BT_AUTOOFF_MAX_SEC, (int32_t)BT_AUTOOFF_STEP_SEC,
+                          on_btautooff, 0, "s", LM_SHEET_ICON_CLOCK };
+    lm_sheet(m->base.ui, &d);
+}
+
+static void fmt_btautooff(lm_ui_t *ui, char *out, int n)
+{
+    int32_t v = lm_setting(ui, S_BT_AUTO_OFF);
+
+    if (v < 60)
+    {
+        snprintf(out, (size_t)n, "%lds", (long)v);
+    }
+    else if ((v % 60) == 0)
+    {
+        snprintf(out, (size_t)n, "%ldm", (long)(v / 60));
+    }
+    else
+    {
+        snprintf(out, (size_t)n, "%ldm%02lds", (long)(v / 60), (long)(v % 60));
+    }
+}
+
 /* ---- power off dialog -------------------------------------------------- */
 static void power_off_done(lm_ui_t *ui, int choice, void *ctx)
 {
@@ -481,6 +517,7 @@ static const lm_menu_item_t SETTINGS_ITEMS[] = {
     LM_ITEM_SHEET("Time", open_time_page, fmt_time_row),
     LM_ITEM_SHEET("Timer off", open_timeroff, fmt_timeroff),
     LM_ITEM_SHEET("Auto sleep", open_autosleep, fmt_autosleep),
+    LM_ITEM_SHEET("BT auto off", open_btautooff, fmt_btautooff),
     LM_ITEM_TOGGLE("Language", S_LANGUAGE),
     LM_ITEM_TOGGLE_ASYNC("USB storage", S_USB, 1100, usb_storage_done),
     LM_ITEM_SUBMENU("Display", &s_display.base),

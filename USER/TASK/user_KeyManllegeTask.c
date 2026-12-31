@@ -6,6 +6,7 @@
 #include "key.h"
 #include "log.h"
 #include "audio_source_app.h"
+#include "bt_autooff_app.h"
 #include "music_app.h"
 #include "sys_state_app.h"
 #include "lumen_port.h"
@@ -168,6 +169,9 @@ void KeyManllegeTask(void *argument)
 
         /* 任意按键操作（含息屏唤醒键）都刷新定时关机倒计时 */
         Lumen_TimerOff_Activity();
+
+        /* 任意按键操作重置蓝牙自动关闭倒计时（若正在计时） */
+        BtAutoOff_KeyActivity();
 
         /* 任意按键单击 -> 开启/刷新陀螺仪手势有效窗口（2s），由 AppDataTask 维护 */
         if ((key_event.type == KEY_EVT_CLICK) && (AppDataTaskHandle != NULL))
