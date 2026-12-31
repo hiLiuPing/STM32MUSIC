@@ -11,7 +11,8 @@
  *
  * 引脚约定（Core/Inc/main.h，GPIOE 输入）：
  *   PWR_IN   (PE13): 低 = USB 电源插入，高 = 未插入
- *   BAT_CHG  (PE12): 高 = 充电中，低 = 已充满（仅在 USB 插入时有意义）
+ *   BAT_CHG  (PE12): 低 = 充电中（开漏低有效），高 = 已充满/未充电
+ *                    （仅在 USB 插入时有意义；与旧版固件判定一致）
  *   CONNECT  (PE1) : 高 = 蓝牙已连接，低 = 断开
  *   MUSIC_ON (PE4) : 高 = 蓝牙正在播放，低 = 暂停
  *
@@ -32,7 +33,7 @@ extern "C" {
 
 /* ---- 引脚电平位（SysState_ReadPins 返回值） ---- */
 #define SYS_PIN_USB_IN       (1U << 0)      /* PWR_IN 为低：USB 已插入 */
-#define SYS_PIN_CHG          (1U << 1)      /* BAT_CHG 为高：充电中 */
+#define SYS_PIN_CHG          (1U << 1)      /* BAT_CHG 为低：充电中 */
 #define SYS_PIN_BT_CONNECT   (1U << 2)      /* CONNECT 为高：蓝牙已连接 */
 #define SYS_PIN_BT_PLAY      (1U << 3)      /* MUSIC_ON 为高：蓝牙播放中 */
 
@@ -63,6 +64,11 @@ extern "C" {
 #define SYS_STATE_LOW_SOC_OFF        20.0f
 #define SYS_STATE_HIGH_TEMP_ON       45.0f
 #define SYS_STATE_HIGH_TEMP_OFF      40.0f
+
+/* 充满判定（带回差）：插电充电中 SoC 达到 98% 即视为充满（停充电动画/彩虹灯，
+ * 发 CHG_FULL 事件），回落到 96% 以下才恢复“充电中”。 */
+#define SYS_STATE_FULL_SOC_ON        98.0f
+#define SYS_STATE_FULL_SOC_OFF       96.0f
 
 /* ---- 分类状态结构体 ---- */
 typedef struct
@@ -116,7 +122,8 @@ void SysState_InitFromPins(void);
  * 单写者：仅 UI 任务上下文调用。 */
 uint32_t SysState_ApplyPins(void);
 
-/* 按当前电量/温度刷新低电量与高温状态（带回差），返回产生的 SYS_STATE_EVT_* 位掩码。 */
+/* 按当前电量/温度刷新低电量、高温与“充满”状态（带回差），返回产生的
+ * SYS_STATE_EVT_* 位掩码。SoC 达到 98% 时也会把充电中切为已充满并报 CHG_FULL。 */
 uint32_t SysState_ApplyEnv(float soc, float temp);
 
 /* 更新内部 MP3 软解状态（由 UI 任务同步 MusicMgr 状态快照）。 */
@@ -124,6 +131,10 @@ void SysState_UpdateMp3(bool playing, bool paused);
 
 /* 更新屏幕亮/息屏状态（由 UI 任务每帧同步）。 */
 void SysState_UpdateScreen(bool on, bool dimmed);
+
+/* 屏幕当前是否点亮（power == ON，含变暗阶段）。可在其它任务中无锁读取，
+ * 用于息屏时暂停 FFT / 运动采样等与界面相关的处理，亮屏后恢复。 */
+bool SysState_IsScreenOn(void);
 
 /* 读取当前状态快照（短临界区拷贝，其他任务可调用）。 */
 void SysState_Get(sys_state_t *out);

@@ -11,6 +11,7 @@
  *   - UI_NOTIFY_FONT_EVT : StorageTask 已回传外置字库字形（font_resp_queue），需刷新界面；
  *   - UI_NOTIFY_SYS_EVT  : RTC 1Hz 中断采样到状态引脚变化 / 按键任务投递了系统提示事件
  *                          （sys_evt_queue），UI 任务需更新状态结构体、弹窗与 LED 灯效。
+ *   - UI_NOTIFY_MEDIA_CMD: AppDataTask 陀螺仪手势已向 media_cmd_queue 投递媒体控制命令。
  * 无事件时按 Lumen_PortNextWakeMs() 决定：动画期 10ms，静止亮屏 1000ms，息屏无限等待。
  */
 #define UI_NOTIFY_KEY          (1UL << 0)
@@ -19,6 +20,7 @@
 #define UI_NOTIFY_TIMER_OFF    (1UL << 3)
 #define UI_NOTIFY_FONT_EVT     (1UL << 4)
 #define UI_NOTIFY_SYS_EVT      (1UL << 5)
+#define UI_NOTIFY_MEDIA_CMD    (1UL << 6)
 
 void UITask(void *argument);
 

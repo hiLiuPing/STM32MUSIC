@@ -129,6 +129,8 @@ static void send_resp(void)
 {
     if (storage_resp_queue != NULL)
     {
+        /* 响应带上当前请求的 seq，调用方据此丢弃超时后迟到的旧响应 */
+        s_resp.seq = s_cmd.seq;
         (void)xQueueSend(storage_resp_queue, &s_resp, pdMS_TO_TICKS(100U));
     }
 }
@@ -788,14 +790,18 @@ int StorageTask_SuspendForUsb(uint32_t timeout_ms)
 {
     TickType_t total;
     TickType_t start;
+    static uint32_t s_suspend_seq = 0U;
+    uint32_t seq;
 
     if (storage_cmd_queue == NULL || storage_resp_queue == NULL)
     {
         return -1;
     }
 
+    seq = ++s_suspend_seq;
     memset(&s_api_cmd, 0, sizeof(s_api_cmd));
     s_api_cmd.type = (uint8_t)STORAGE_CMD_SUSPEND;
+    s_api_cmd.seq = seq;
     if (xQueueSend(storage_cmd_queue, &s_api_cmd, pdMS_TO_TICKS(200U)) != pdTRUE)
     {
         return -2;
@@ -821,11 +827,11 @@ int StorageTask_SuspendForUsb(uint32_t timeout_ms)
         {
             return -4;
         }
-        if (s_api_resp.req == (uint8_t)STORAGE_CMD_SUSPEND)
+        /* 仅接受与本次请求序号匹配的响应，其余（文件浏览超时后迟到的旧响应）丢弃 */
+        if ((s_api_resp.req == (uint8_t)STORAGE_CMD_SUSPEND) && (s_api_resp.seq == seq))
         {
             return (s_api_resp.status == 0) ? 0 : -5;
         }
-        /* 丢弃其它类型的过期响应，继续等待 */
     }
 }
 

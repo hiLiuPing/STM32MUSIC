@@ -56,7 +56,6 @@ int IntFlash_EraseParamSector(void)
     FLASH_EraseInitTypeDef init;
     uint32_t sector_err = 0U;
     HAL_StatusTypeDef st;
-    uint32_t t0 = HAL_GetTick();
 
     memset(&init, 0, sizeof(init));
     init.TypeErase = FLASH_TYPEERASE_SECTORS;
@@ -74,6 +73,6 @@ int IntFlash_EraseParamSector(void)
         log_printf("[IFLASH] erase fail st=%d err=%lu\r\n", (int)st, (unsigned long)sector_err);
         return -1;
     }
-    log_printf("[IFLASH] sector7 erased %lu ms\r\n", (unsigned long)(HAL_GetTick() - t0));
+    log_printf("[IFLASH] sector1 erased\r\n");
     return 0;
 }

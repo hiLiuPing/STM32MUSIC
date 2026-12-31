@@ -44,6 +44,7 @@
 #include "music_manager.h"
 #include "lm_overlay.h"
 #include "audio_source_app.h"
+#include "music_fft_app.h"
 #include "led_app.h"
 #include "sensors_app.h"
 #include "sys_state_app.h"
@@ -95,6 +96,19 @@ static uint8_t s_led_applied = 0xFFU;
 #define LUMEN_NOTICE_SPACING_MS   2000U
 #define LUMEN_CHARGING_WAKE_MS    50U      /* 充电中：电池动画 250ms 跳格，页面动画保持约 20fps */
 #define LUMEN_LOWBAT_WAKE_MS      200U     /* 低电量：电池图标 500ms 闪烁 */
+/* 低电量强制关机：以电池电压为主判据（3.55V 为 TPS7A2033 3.3V LDO 的安全关机点，
+ * 低于该值 LDO 可能进入压降区导致欠压复位），SoC 作为 VCELL 无效时的兜底；
+ * 触发后提示并延时关机，电压回到 3.62V 以上、SoC 回到 8% 以上或开始充电则取消。
+ * 仅在未插 USB 且未充电时生效，避免边充边关机。 */
+#define LUMEN_LOWBAT_OFF_VOLTAGE  BATTERY_SAFE_OFF_VOLTAGE
+#define LUMEN_LOWBAT_OFF_CANCEL_V BATTERY_SAFE_OFF_CANCEL
+#define LUMEN_LOWBAT_OFF_SOC      2.0f
+#define LUMEN_LOWBAT_OFF_CANCEL   8.0f
+#define LUMEN_LOWBAT_OFF_DELAY_MS 2000U
+
+/* 低电量关机倒计时（基于 FreeRTOS tick，tickless 休眠下依然准确） */
+static bool       s_lowbat_off_armed;
+static TickType_t s_lowbat_off_deadline;
 
 typedef struct
 {
@@ -337,7 +351,9 @@ static bool port_settings_load(void *ctx, int32_t *v, int n)
 
 static void port_settings_save(void *ctx, const int32_t *v, int n)
 {
-    /* 延迟到 Power_App_Off 前的 pre-off 回调统一保存（只在有差异时写 Flash） */
+    /* 运行期延迟保存由 app_setting_changed -> SettingsStore_RequestSave 调度，
+     * AppDataTask 调用 SettingsStore_Service 落盘；此处保留空实现仅作兼容，
+     * 关机前仍由 lumen_save_settings_before_off 同步保存兜底。 */
     (void)ctx;
     (void)v;
     (void)n;
@@ -457,7 +473,6 @@ static void lumen_notice_push(const char *text, uint8_t icon)
 
     if ((text == NULL) || (s_ui.power != LM_PWR_ON))
     {
-        log_printf("[SYS] notice skipped: %s\r\n", (text != NULL) ? text : "?");
         return;
     }
     if (s_notice_count >= LUMEN_NOTICE_MAX)
@@ -543,14 +558,6 @@ static void lumen_notify_events(uint32_t evts)
         }
         lumen_notice_push(k_map[i].text, k_map[i].icon);
     }
-    log_printf("[SYS] evt=0x%08lX usb=%u chg=%u bt=%u/%u mp3=%u/%u\r\n",
-               (unsigned long)evts,
-               st.battery.usb_in ? 1U : 0U,
-               st.battery.charging ? 1U : 0U,
-               st.bt.connected ? 1U : 0U,
-               st.bt.playing ? 1U : 0U,
-               st.mp3.playing ? 1U : 0U,
-               st.mp3.paused ? 1U : 0U);
 }
 
 /* 消费 sys_evt_queue：处理中断上报的引脚变化与按键提示事件。 */
@@ -567,6 +574,17 @@ static void lumen_process_sys_events(void)
         }
         evts |= (mask & ~SYS_STATE_EVT_PIN_POLL);
     }
+    /* 充电期间低电量提示会被抑制；拔掉电源后若仍处于低电量，补发一次提示 */
+    if ((evts & SYS_STATE_EVT_USB_OUT) != 0U)
+    {
+        sys_state_t st;
+
+        SysState_Get(&st);
+        if (st.battery.low && !st.battery.charging)
+        {
+            evts |= SYS_STATE_EVT_BAT_LOW;
+        }
+    }
     if (evts != 0U)
     {
         lumen_notify_events(evts);
@@ -576,11 +594,26 @@ static void lumen_process_sys_events(void)
 /* 同步 MusicMgr 播放状态与屏幕状态到系统状态结构体。 */
 static void lumen_sync_playback_state(void)
 {
+    static bool s_fft_screen_on = true;
     MusicState_t st;
+    bool screen_on = (s_ui.power == LM_PWR_ON);
+    /* 睡眠淡出动画期间屏幕仍可见，FFT 到完全 OFF 才暂停；唤醒过渡即恢复 */
+    bool fft_on = (s_ui.power != LM_PWR_OFF);
 
     MusicMgr_GetState(&st);
     SysState_UpdateMp3((st.playing && !st.paused), (st.playing && st.paused));
-    SysState_UpdateScreen((s_ui.power == LM_PWR_ON), s_ui.dimmed);
+    SysState_UpdateScreen(screen_on, s_ui.dimmed);
+    /* 息屏暂停频谱计算/蓝牙 I2S3 接收，亮屏恢复，减少息屏 CPU 占用 */
+    if (fft_on != s_fft_screen_on)
+    {
+        s_fft_screen_on = fft_on;
+        MusicFFT_SetUiActive(fft_on);
+        /* 立即唤醒 AppDataTask，让 30ms 运动采样随亮屏恢复/息屏停止 */
+        if (AppDataTaskHandle != NULL)
+        {
+            (void)xTaskNotify(AppDataTaskHandle, 0U, eNoAction);
+        }
+    }
 }
 
 /* 根据状态仲裁目标灯效，仅在变化时通过 LED_cmd_queue 通知 LEDTask 执行。 */
@@ -604,7 +637,46 @@ static void lumen_update_led(void)
         (void)xQueueReceive(LED_cmd_queue, &stale, 0);
         (void)xQueueSend(LED_cmd_queue, &evt, 0);
     }
-    log_printf("[SYS] led evt=%u\r\n", (unsigned)evt);
+}
+
+/* 低电量强制关机检查：每秒调用一次（与电量/温度状态刷新同节拍）。
+ * 条件：电池读数有效、未插 USB、未充电、SoC ≤ 3%；触发后提示并延时 2 秒关机，
+ * 期间插入电源或开始充电则取消，避免边充边关机。 */
+static void lumen_check_lowbat_shutdown(void)
+{
+    sensor_snapshot_t snap;
+    sys_state_t st;
+
+    Sensors_GetSnapshot(&snap);
+    SysState_Get(&st);
+    {
+        bool volt_valid = (snap.voltage > 2.5f);
+        bool low = volt_valid &&
+                   ((snap.voltage <= LUMEN_LOWBAT_OFF_VOLTAGE) ||
+                    (snap.soc <= LUMEN_LOWBAT_OFF_SOC));
+        bool recovered = volt_valid && (snap.voltage >= LUMEN_LOWBAT_OFF_CANCEL_V);
+
+        if (low && !st.battery.usb_in && !st.battery.charging)
+        {
+            if (!s_lowbat_off_armed)
+            {
+                s_lowbat_off_armed = true;
+                s_lowbat_off_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(LUMEN_LOWBAT_OFF_DELAY_MS);
+                lumen_notice_push("Low battery, power off", (uint8_t)LM_ICON_INFO);
+                log_printf("[PWR] low battery soc=%d%% vbat=%dmV -> shutdown in %ums\r\n",
+                           (int)(snap.soc + 0.5f),
+                           (int)(snap.voltage * 1000.0f + 0.5f),
+                           (unsigned)LUMEN_LOWBAT_OFF_DELAY_MS);
+            }
+        }
+        else if (s_lowbat_off_armed &&
+                 (st.battery.usb_in || st.battery.charging || recovered ||
+                  (snap.soc >= LUMEN_LOWBAT_OFF_CANCEL)))
+        {
+            s_lowbat_off_armed = false;
+            log_printf("[PWR] low battery shutdown cancelled\r\n");
+        }
+    }
 }
 
 /* 任务上下文投递系统提示/事件位掩码到 UI 任务。 */
@@ -760,6 +832,22 @@ uint32_t Lumen_PortNextWakeMs(void)
     {
         return 100U;
     }
+    /* 低电量强制关机倒计时：按到期剩余时间唤醒（息屏同样生效） */
+    if (s_lowbat_off_armed)
+    {
+        TickType_t now = xTaskGetTickCount();
+        int32_t remain = (int32_t)(s_lowbat_off_deadline - now);
+
+        if (remain <= 0)
+        {
+            return 10U;
+        }
+        {
+            uint32_t ms = (uint32_t)remain * (uint32_t)portTICK_PERIOD_MS;
+
+            return (ms < 100U) ? ms : 100U;
+        }
+    }
     if (s_ui.power != LM_PWR_OFF)
     {
         /* 转场/弹窗动画进行中：保持满帧 */
@@ -810,6 +898,15 @@ void Lumen_Tick(void)
         Power_App_Off();
         return;
     }
+    /* 低电量强制关机倒计时到期 */
+    if (s_lowbat_off_armed &&
+        ((int32_t)(xTaskGetTickCount() - s_lowbat_off_deadline) >= 0))
+    {
+        s_lowbat_off_armed = false;
+        log_printf("[PWR] low battery shutdown\r\n");
+        Power_App_Off();
+        return;
+    }
     /* 电脑端“安全弹出”后 usb_msc_app 会自动退出 U 盘模式，这里把设置开关同步回关闭并恢复存储任务。 */
     if (s_ui.settings.v[S_USB] != 0 && USB_MSC_App_IsEnabled() == 0)
     {
@@ -827,16 +924,22 @@ void Lumen_Tick(void)
         if (rtc_sec != s_last_state_sec)
         {
             uint32_t evts;
+            sensor_snapshot_t snap;
             /* 传感器尚未完成首次采样（电压为 0）时用中性电量，避免上电误报低电量 */
-            float soc = (g_sensors_battery.voltage > 0.0f) ? g_sensors_battery.soc : 50.0f;
+            float soc;
+
+            Sensors_GetSnapshot(&snap);
+            soc = (snap.voltage > 0.0f) ? snap.soc : 50.0f;
 
             s_last_state_sec = rtc_sec;
             evts = SysState_ApplyPins();
-            evts |= SysState_ApplyEnv(soc, g_sensors_environment.temp);
+            evts |= SysState_ApplyEnv(soc, snap.temp);
             if (evts != 0U)
             {
                 lumen_notify_events(evts);
             }
+            /* 低电量强制关机判定（与状态刷新同节拍，1Hz） */
+            lumen_check_lowbat_shutdown();
         }
     }
     /* 消费解码/存储事件，驱动播放状态机（自动下一曲等） */
@@ -859,39 +962,13 @@ void Lumen_Tick(void)
     }
     /* 弹出待显示的系统/操作提示（在 lm_ui_tick 前入队，当帧即可渲染） */
     lumen_notice_service();
-    /* 每秒打印自动息屏倒计时（RTC 1Hz 秒计数变化时输出一次） */
+    /* 屏幕亮/息屏状态切换时打印一次（每秒倒计时日志已移除，避免热路径日志流量） */
     {
-        static bool s_log_valid = false;
-        static uint32_t s_last_sec = 0U;
         lm_power_t before = s_ui.power;
         uint32_t rtc_now = s_rtc_1hz_count;
 
         lm_ui_tick(&s_ui);
 
-        if ((s_ui.power == LM_PWR_ON) && (!s_log_valid || (rtc_now != s_last_sec)))
-        {
-            int32_t lim = lm_setting(&s_ui, LM_S_AUTOSLEEP);
-
-            s_log_valid = true;
-            s_last_sec = rtc_now;
-            if (lim > 0)
-            {
-                long remain = (long)lim - (long)s_ui.idle;
-
-                if (remain < 0)
-                {
-                    remain = 0;
-                }
-                log_printf("[LUMEN] sleep in %lds (idle=%lu lim=%ld)\r\n",
-                           remain,
-                           (unsigned long)s_ui.idle,
-                           (long)lim);
-            }
-            else
-            {
-                log_printf("[LUMEN] sleep off (idle=%lu)\r\n", (unsigned long)s_ui.idle);
-            }
-        }
         if ((before != LM_PWR_ON) && (s_ui.power == LM_PWR_ON))
         {
             log_printf("[LUMEN] on   lim=%ld rtc=%lu idle=%lu mark=%lu\r\n",

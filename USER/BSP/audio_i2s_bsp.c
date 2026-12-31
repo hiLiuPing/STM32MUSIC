@@ -11,8 +11,8 @@
  * 这里复用同一个句柄，避免重复定义中断函数和中断派发到旧句柄。 */
 extern DMA_HandleTypeDef hdma_spi2_tx;
 
-/* 32bit I2S 循环缓冲：每个半区 576 个立体声帧 * 4 半字 = 2304 半字（4.5KB），
- * 两半区共 9KB。放在 SRAM1(.bss)，DMA1 可访问（不能放 CCM）。 */
+/* 32bit I2S 循环缓冲：每个半区 1024 个立体声帧 * 4 半字 = 4096 半字（8KB），
+ * 两半区共 16KB。放在 SRAM1(.bss)，DMA1 可访问（不能放 CCM）。 */
 static uint16_t s_pcm_buf[2][AUDIO_BSP_HALFWORDS_PER_HALF];
 
 static DMA_HandleTypeDef *s_hdma = NULL;
@@ -318,8 +318,8 @@ int AudioBsp_Start(void)
         }
     }
 
-    /* 循环 DMA 总长 = 两个半区：4608 个半字（9216 字节）。
-     * 半传输中断(2304)对应半区 0 播完，全传输中断(4608)对应半区 1 播完。
+    /* 循环 DMA 总长 = 两个半区：8192 个半字（16384 字节）。
+     * 半传输中断(4096)对应半区 0 播完，全传输中断(8192)对应半区 1 播完。
      * 先启动 DMA，再开 TXDMAEN 与 I2S，避免 I2S 先使能时空转。 */
     if (HAL_DMA_Start_IT(s_hdma,
                          (uint32_t)&s_pcm_buf[0][0],

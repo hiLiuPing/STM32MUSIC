@@ -1,8 +1,14 @@
-/* LRC 歌词解析服务：仅在 StorageTask 上下文调用（内部访问 FatFs）。 */
+/* LRC 歌词解析服务：仅在 StorageTask 上下文调用（内部访问 FatFs）。
+ * 共享数据保护：s_lines / s_text / s_offset_ms / s_line_count / s_active 会被 UI 任务
+ * 在 LyricApp_Find() 中读取。写者（StorageTask）按行提交，提交与读取均用短临界区保护，
+ * 避免切歌/加载过程中 UI 读到半更新的歌词表导致错位或越界。 */
 #include "lyric_app.h"
 
 #include <stdio.h>
 #include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "fatfs.h"
 #include "ff.h"
@@ -290,6 +296,8 @@ static void parse_line(char *line)
     size_t tl;
     uint32_t off = 0U;
     uint16_t len;
+    int32_t offset_new = s_offset_ms;
+    bool offset_changed = false;
 
     /* UTF-8 BOM */
     if ((((unsigned char)p[0]) == 0xEFU) && (((unsigned char)p[1]) == 0xBBU) &&
@@ -342,7 +350,8 @@ static void parse_line(char *line)
             }
             if (d > 0)
             {
-                s_offset_ms = sign * val;
+                offset_new = sign * val;
+                offset_changed = true;
             }
         }
         else
@@ -362,6 +371,13 @@ static void parse_line(char *line)
     }
     if (ntimes == 0)
     {
+        /* [offset:xxx] 元数据行：单独提交时间偏移 */
+        if (offset_changed)
+        {
+            taskENTER_CRITICAL();
+            s_offset_ms = offset_new;
+            taskEXIT_CRITICAL();
+        }
         return;
     }
 
@@ -398,12 +414,21 @@ static void parse_line(char *line)
         {
             return;
         }
+    }
+    len = (uint16_t)tl;
+
+    /* 提交到共享表：短临界区保证 UI 侧 LyricApp_Find 不会读到半更新状态 */
+    taskENTER_CRITICAL();
+    if (offset_changed)
+    {
+        s_offset_ms = offset_new;
+    }
+    if (tl > 0U)
+    {
         off = s_text_used;
         memcpy(&s_text[off], p, tl + 1U);
         s_text_used += (uint32_t)tl + 1U;
     }
-    len = (uint16_t)tl;
-
     for (int i = 0; i < ntimes; i++)
     {
         if (s_line_count >= LYRIC_MAX_LINES)
@@ -415,6 +440,7 @@ static void parse_line(char *line)
         s_lines[s_line_count].len = len;
         s_line_count++;
     }
+    taskEXIT_CRITICAL();
 }
 
 static int parse_stream(void)
@@ -487,6 +513,7 @@ static int parse_stream(void)
 
 static void sort_lines(void)
 {
+    taskENTER_CRITICAL();
     for (uint32_t i = 1U; i < s_line_count; i++)
     {
         lyric_line_t key = s_lines[i];
@@ -498,6 +525,7 @@ static void sort_lines(void)
         }
         s_lines[j] = key;
     }
+    taskEXIT_CRITICAL();
 }
 
 void LyricApp_Init(void)
@@ -507,11 +535,13 @@ void LyricApp_Init(void)
 
 void LyricApp_Reset(void)
 {
+    taskENTER_CRITICAL();
     s_active = false;
     s_line_count = 0U;
     s_text_used = 0U;
     s_offset_ms = 0;
     s_last_idx = -2;
+    taskEXIT_CRITICAL();
 }
 
 bool LyricApp_HasLyric(void)
@@ -569,8 +599,10 @@ int LyricApp_Load(const char *audio_path, uint32_t session)
         if (s_line_count > 0U)
         {
             sort_lines();
+            taskENTER_CRITICAL();
             s_active = true;
             s_last_idx = -2;
+            taskEXIT_CRITICAL();
             log_printf("[LYRIC] loaded lines=%lu path=%s\r\n",
                        (unsigned long)s_line_count, s_path);
             return 1;
@@ -600,6 +632,8 @@ int LyricApp_Find(uint32_t position_ms, char *out, int out_n, int *changed)
         return -1;
     }
 
+    /* 读取侧临界区：与 StorageTask 的逐行提交互斥，避免读到半更新歌词表 */
+    taskENTER_CRITICAL();
     eff = (int64_t)position_ms + (int64_t)s_offset_ms;
     lo = 0U;
     hi = s_line_count;
@@ -645,5 +679,6 @@ int LyricApp_Find(uint32_t position_ms, char *out, int out_n, int *changed)
         }
         out[l] = '\0';
     }
+    taskEXIT_CRITICAL();
     return found;
 }

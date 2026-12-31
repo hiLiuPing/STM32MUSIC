@@ -34,8 +34,11 @@ void log_printf_impl(const char *file,
                      uint8_t print_prefix,
                      const char *fmt, ...);
 
-/* 逐字发送单字符，用于 printf 重定向 */
+/* 逐字发送单字符，用于 printf 重定向（非阻塞，写入环形缓冲） */
 void log_putc(char ch);
+
+/* USART1 TX 中断处理入口：由 Core/Src/stm32f4xx_it.c 的 USART1_IRQHandler 调用 */
+void log_tx_irq_handler(void);
 
 /* -------------------
  * 对外接口宏

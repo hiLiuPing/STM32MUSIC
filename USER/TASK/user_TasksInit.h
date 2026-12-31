@@ -33,6 +33,7 @@ extern QueueHandle_t music_cmd_queue;   /* KeyManllegeTask/上层 -> MusicTask�
 extern QueueHandle_t font_req_queue;    /* UI -> StorageTask 外置字库字形请求（font_req_t） */
 extern QueueHandle_t font_resp_queue;   /* StorageTask -> UI 外置字库字形响应（font_resp_t） */
 extern QueueHandle_t sys_evt_queue;     /* ISR/按键任务 -> UI 系统状态事件位掩码（uint32_t） */
+extern QueueHandle_t media_cmd_queue;   /* AppDataTask 陀螺仪手势 -> UITask（MediaCtrlCmd_t） */
 
 /* 任务句柄 */
 extern TaskHandle_t HardwareInitTaskHandle;

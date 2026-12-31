@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "freertos_it_redirect.h"
+#include "log.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -335,5 +336,11 @@ void OTG_FS_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
+
+/* 日志串口（USART1）发送中断：非阻塞日志环形缓冲出队 */
+void USART1_IRQHandler(void)
+{
+    log_tx_irq_handler();
+}
 
 /* USER CODE END 1 */

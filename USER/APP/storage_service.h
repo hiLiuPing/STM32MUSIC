@@ -46,6 +46,7 @@ typedef struct
     uint32_t arg32;               /* page index / song_id */
     uint32_t session;             /* 播放会话号 */
     uint32_t track_id;
+    uint32_t seq;                 /* 同步请求序号：响应原样带回，用于丢弃迟到/错配响应 */
     char path[STORAGE_PATH_MAX];  /* FB_LIST path / FB_DELETE path */
 } storage_cmd_t;
 
@@ -57,6 +58,7 @@ typedef struct
     uint8_t reserved;
     uint32_t page;
     uint32_t count;
+    uint32_t seq;                 /* 对应请求的 seq */
     fb_entry_t entries[FB_PAGE_SIZE];
 } storage_resp_t;
 

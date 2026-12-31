@@ -30,6 +30,7 @@ extern SD_HandleTypeDef hsd;
 #define SD_NAND_DMA_IRQ_PRIO         6u
 #define SD_NAND_SDIOCLK_FALLBACK_HZ  48000000u /* PLL 参数异常时的兜底值      */
 #define SD_NAND_BLOCK_SIZE           512u
+#define SD_NAND_RECOVER_MIN_MS       2000u     /* 两次异常恢复的最小间隔（ms） */
 
 /* ================================================================ 状态 */
 static DMA_HandleTypeDef s_hdma;
@@ -38,6 +39,10 @@ static SemaphoreHandle_t s_done;           /* DMA 完成/错误中断通知     
 static volatile int      s_result;         /* 当前传输结果                 */
 static uint32_t          s_bounce[128];    /* 非字对齐缓冲区的中转扇区     */
 static volatile bool     s_ready;
+static TickType_t        s_last_recover;   /* 上次异常重初始化时刻         */
+static bool              s_recover_valid;
+
+static int sd_nand_hw_init_locked(void);   /* 需持有 s_mutex 调用          */
 
 /* ================================================================ 内部辅助 */
 /* 读 RCC 推导 SDIOCLK：SDIOCLK = (HSE / PLLM) * PLLN / PLLQ */
@@ -144,8 +149,10 @@ static int sd_nand_dma_batch(uint8_t *data, uint32_t lba, uint32_t blocks,
 {
     const char *phase = "start";
     HAL_StatusTypeDef st;
-    uint32_t start = HAL_GetTick();
-    uint32_t elapsed;
+    /* 必须用 FreeRTOS tick 计时：tickless 休眠期间 HAL_GetTick 会暂停，
+     * 若用 HAL_GetTick 判超时，卡忙时等待循环可能永远不超时。 */
+    TickType_t start = xTaskGetTickCount();
+    uint32_t elapsed_ms;
     TickType_t wait;
     int rc;
 
@@ -166,8 +173,8 @@ static int sd_nand_dma_batch(uint8_t *data, uint32_t lba, uint32_t blocks,
     HAL_NVIC_EnableIRQ(SDIO_IRQn);
 
     phase = "data";
-    elapsed = HAL_GetTick() - start;
-    wait = (elapsed < timeout_ms) ? pdMS_TO_TICKS(timeout_ms - elapsed) : 0;
+    elapsed_ms = (uint32_t)(xTaskGetTickCount() - start) * (uint32_t)portTICK_PERIOD_MS;
+    wait = (elapsed_ms < timeout_ms) ? pdMS_TO_TICKS(timeout_ms - elapsed_ms) : 0;
     if (xSemaphoreTake(s_done, wait) != pdTRUE)
     {
         rc = SD_NAND_ERR_TIMEOUT;
@@ -184,7 +191,8 @@ static int sd_nand_dma_batch(uint8_t *data, uint32_t lba, uint32_t blocks,
             rc = sd_nand_map_error(&hsd);
             goto abort;
         }
-        if ((HAL_GetTick() - start) >= timeout_ms)
+        elapsed_ms = (uint32_t)(xTaskGetTickCount() - start) * (uint32_t)portTICK_PERIOD_MS;
+        if (elapsed_ms >= timeout_ms)
         {
             rc = SD_NAND_ERR_TIMEOUT;
             goto abort;
@@ -201,7 +209,7 @@ abort:
         uint32_t remaining = (s_hdma.Instance != NULL) ? s_hdma.Instance->NDTR : 0u;
         uint32_t cmd = SDIO->CMD & SDIO_CMD_CMDINDEX;
         uint32_t resp = SDIO->RESPCMD;
-        elapsed = HAL_GetTick() - start;
+        elapsed_ms = (uint32_t)(xTaskGetTickCount() - start) * (uint32_t)portTICK_PERIOD_MS;
 
         /* 启动失败和超时均需停止 DMA，防止中断继续写/读调用方缓冲区 */
         __HAL_SD_DISABLE_IT(&hsd, SDIO_IT_DATAEND | SDIO_IT_DCRCFAIL |
@@ -218,9 +226,40 @@ abort:
                    write ? "write" : "read", (unsigned long)lba, rc,
                    (unsigned long)sd_error, (unsigned long)dma_error,
                    (unsigned long)sd_status, (unsigned long)remaining, phase,
-                   (unsigned long)cmd, (unsigned long)resp, (unsigned long)elapsed);
+                   (unsigned long)cmd, (unsigned long)resp, (unsigned long)elapsed_ms);
     }
     return rc;
+}
+
+/* 异常后重新初始化 SDIO/DMA 与卡：仅在持有 s_mutex 时调用。
+ * HAL_SD_Abort 只结束当前传输，卡若进入非 Transfer 态或 HAL 状态机残留错误，
+ * 后续读写会持续失败；这里做一次完整的 DeInit -> Init 让卡回到可用状态。
+ * 带最小间隔限制，避免卡真正损坏时每次读写都重初始化造成长时间阻塞。 */
+static int sd_nand_recover_locked(void)
+{
+    TickType_t now = xTaskGetTickCount();
+
+    if (s_recover_valid &&
+        ((uint32_t)(now - s_last_recover) * (uint32_t)portTICK_PERIOD_MS) < SD_NAND_RECOVER_MIN_MS)
+    {
+        return SD_NAND_ERR_BUSY;
+    }
+    s_last_recover = now;
+    s_recover_valid = true;
+
+    s_ready = false;
+    HAL_NVIC_DisableIRQ(DMA2_Stream3_IRQn);
+    HAL_NVIC_DisableIRQ(SDIO_IRQn);
+    if (hsd.Instance != NULL && hsd.State != HAL_SD_STATE_RESET)
+    {
+        (void)HAL_SD_DeInit(&hsd);
+    }
+    if (s_hdma.Instance != NULL)
+    {
+        (void)HAL_DMA_DeInit(&s_hdma);
+    }
+    memset(&hsd.SdCard, 0, sizeof(hsd.SdCard));
+    return sd_nand_hw_init_locked();
 }
 
 /* ================================================================ 块传输 */
@@ -240,8 +279,12 @@ static int sd_nand_transfer(uint8_t *buf, uint32_t lba, uint32_t block_cnt,
 
     if (!s_ready || !sd_nand_card_ready())
     {
-        rc = SD_NAND_ERR_NOT_READY;
-        goto done;
+        /* 卡不在 Transfer 态（例如上次异常后未恢复）：尝试重新初始化，仍失败则报未就绪 */
+        if (sd_nand_recover_locked() != SD_NAND_OK || !s_ready || !sd_nand_card_ready())
+        {
+            rc = SD_NAND_ERR_NOT_READY;
+            goto done;
+        }
     }
 
     {
@@ -258,6 +301,7 @@ static int sd_nand_transfer(uint8_t *buf, uint32_t lba, uint32_t block_cnt,
         uint32_t blocks = (block_cnt < SD_NAND_DMA_MAX_BLOCKS) ? block_cnt : SD_NAND_DMA_MAX_BLOCKS;
         uint8_t *data = buf;
         bool bounce = (((uintptr_t)buf & 3u) != 0u);
+        bool retried = false;
 
         if (bounce)
         {
@@ -267,8 +311,26 @@ static int sd_nand_transfer(uint8_t *buf, uint32_t lba, uint32_t block_cnt,
             if (write) memcpy(data, buf, SD_NAND_BLOCK_SIZE);
         }
 
+retry:
         rc = sd_nand_dma_batch(data, lba, blocks, timeout_ms, write);
-        if (rc != SD_NAND_OK) break;
+        if (rc != SD_NAND_OK)
+        {
+            /* 超时/CRC/溢出/IO 等异常：重新初始化卡后重试一次当前批次 */
+            if (!retried &&
+                (rc == SD_NAND_ERR_TIMEOUT || rc == SD_NAND_ERR_CRC ||
+                 rc == SD_NAND_ERR_OVERFLOW || rc == SD_NAND_ERR_IO ||
+                 rc == SD_NAND_ERR_BUSY))
+            {
+                retried = true;
+                if (sd_nand_recover_locked() == SD_NAND_OK)
+                {
+                    log_printf("[SDNAND] recovered after rc=%d, retry lba=%lu",
+                               rc, (unsigned long)lba);
+                    goto retry;
+                }
+            }
+            break;
+        }
 
         if (!write && bounce) memcpy(buf, data, SD_NAND_BLOCK_SIZE);
 
@@ -293,17 +355,13 @@ int SD_NAND_WriteBlocks(const uint8_t *buf, uint32_t lba, uint32_t block_cnt, ui
 }
 
 /* ================================================================ 初始化 */
-int SD_NAND_Init(void)
+/* 重新初始化 SDIO 外设、DMA 与卡（需持有 s_mutex）。用于首次初始化与异常恢复。 */
+static int sd_nand_hw_init_locked(void)
 {
     uint32_t sdioclk;
     uint32_t div;
     int rc = SD_NAND_OK;
 
-    if (s_mutex == NULL) s_mutex = xSemaphoreCreateMutex();
-    if (s_done == NULL)  s_done = xSemaphoreCreateBinary();
-    if (s_mutex == NULL || s_done == NULL) return SD_NAND_ERR_NO_MEM;
-
-    if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return SD_NAND_ERR_BUSY;
     s_ready = false;
 
     sdioclk = sd_nand_sdioclk_hz();
@@ -392,7 +450,6 @@ int SD_NAND_Init(void)
     hsd.Init.ClockDiv = (uint8_t)div;
 
     s_ready = true;
-    (void)xSemaphoreGive(s_mutex);
 
     log_printf("[SDNAND] init ok: %lu blocks x %lu B, bus=%s, clock=%lu Hz, rca=0x%04lX",
                (unsigned long)hsd.SdCard.LogBlockNbr,
@@ -409,6 +466,19 @@ failed:
     if (s_hdma.Instance != NULL) (void)HAL_DMA_DeInit(&s_hdma);
     memset(&hsd.SdCard, 0, sizeof(hsd.SdCard));
     log_printf("[SDNAND] init failed rc=%d err=%08lX", rc, (unsigned long)hsd.ErrorCode);
+    return rc;
+}
+
+int SD_NAND_Init(void)
+{
+    int rc;
+
+    if (s_mutex == NULL) s_mutex = xSemaphoreCreateMutex();
+    if (s_done == NULL)  s_done = xSemaphoreCreateBinary();
+    if (s_mutex == NULL || s_done == NULL) return SD_NAND_ERR_NO_MEM;
+
+    if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return SD_NAND_ERR_BUSY;
+    rc = sd_nand_hw_init_locked();
     (void)xSemaphoreGive(s_mutex);
     return rc;
 }

@@ -6,6 +6,11 @@
 #include "task.h"
 #include "data_app.h"
 #include "sensors_app.h"
+#include "sys_state_app.h"
+#include "settings_store_app.h"
+#include "audio_source_app.h"
+#include "music_manager.h"
+#include "user_UITask.h"
 #include "log.h"
 
 /*
@@ -18,6 +23,64 @@
  * 无外部通知时按最近截止期调用 xTaskNotifyWait 阻塞（配合 tickless idle 让 CPU 进入 WFI），
  * 其它任务也可通过 xTaskNotify(AppDataTaskHandle, ..., eSetBits) 立即唤醒采样。
  */
+
+/* 陀螺仪控制生效条件：屏幕点亮 且 当前音源正在播放音乐
+ * （蓝牙音源看 MUSIC_ON 引脚派生的 bt.playing；内部软解看 MusicMgr 状态 mp3.playing）。 */
+static bool AppData_GyroControlActive(bool screen_on)
+{
+    sys_state_t st;
+
+    if (!screen_on)
+    {
+        return false;
+    }
+    SysState_Get(&st);
+    if (AudioSource_IsBt())
+    {
+        return st.bt.playing;
+    }
+    return st.mp3.playing;
+}
+
+/* 姿态事件 -> 媒体控制命令（映射与 music_blu_ai 一致）：上/下=音量+/-，左/右=下一曲/上一曲。 */
+static bool AppData_PostGyroMediaCmd(TiltKey_t tilt)
+{
+    MediaCtrlCmd_t cmd;
+    MediaCtrlCmd_t stale;
+
+    switch (tilt)
+    {
+    case MSG_TILT_UP:
+        cmd = MEDIA_CTRL_VOL_UP;
+        break;
+    case MSG_TILT_DOWN:
+        cmd = MEDIA_CTRL_VOL_DOWN;
+        break;
+    case MSG_TILT_RIGHT:
+        cmd = MEDIA_CTRL_PREV;
+        break;
+    case MSG_TILT_LEFT:
+        cmd = MEDIA_CTRL_NEXT;
+        break;
+    default:
+        return false;
+    }
+
+    if (media_cmd_queue == NULL)
+    {
+        return false;
+    }
+    if (xQueueSend(media_cmd_queue, &cmd, 0U) != pdPASS)
+    {
+        (void)xQueueReceive(media_cmd_queue, &stale, 0U);
+        (void)xQueueSend(media_cmd_queue, &cmd, 0U);
+    }
+    if (UITaskHandle != NULL)
+    {
+        (void)xTaskNotify(UITaskHandle, UI_NOTIFY_MEDIA_CMD, eSetBits);
+    }
+    return true;
+}
 
 void AppDataTask(void *argument)
 {
@@ -44,30 +107,51 @@ void AppDataTask(void *argument)
         TickType_t now = xTaskGetTickCount();
         TickType_t next;
         TickType_t notify_bits;
+        bool screen_on = SysState_IsScreenOn();
 
-        /* 30ms：更新运动传感器原始数据并切换双缓冲，随后做姿态/跌倒判定 */
-        if ((int32_t)(now - (last_motion_tick + motion_period)) >= 0)
+        /* 设置延迟保存：到达 3s 截止时间后写内部 Flash（在任务上下文执行，不阻塞 UI） */
+        SettingsStore_Service();
+
+        /* 30ms：更新运动传感器原始数据并切换双缓冲，随后做姿态/跌倒判定。
+         * 运动/倾斜仅服务于界面交互，息屏时暂停 I2C 高频采样，亮屏自动恢复。 */
+        if (screen_on)
         {
-            TiltKey_t tilt;
-
-            last_motion_tick = now;
-            Update_Motion(&g_sensors_motion);
-            Motion_SwapBuffer(&g_sensors_motion);
-
-            tilt = TiltKey_Update(&g_sensors_motion);
-            if (tilt != last_tilt)
+            if ((int32_t)(now - (last_motion_tick + motion_period)) >= 0)
             {
-                if (tilt != MSG_TILT_NONE)
+                TiltKey_t tilt;
+
+                last_motion_tick = now;
+                Update_Motion(&g_sensors_motion);
+                Motion_SwapBuffer(&g_sensors_motion);
+
+                tilt = TiltKey_Update(&g_sensors_motion);
+                if (tilt != last_tilt)
                 {
-                    log_printf("[IMU] tilt evt=%d", (int)tilt);
+                    if (tilt != MSG_TILT_NONE)
+                    {
+                        if (AppData_GyroControlActive(screen_on) &&
+                            AppData_PostGyroMediaCmd(tilt))
+                        {
+                            log_printf("[IMU] gyro tilt=%d -> media cmd\r\n", (int)tilt);
+                        }
+                        else
+                        {
+                            log_printf("[IMU] tilt evt=%d ignored\r\n", (int)tilt);
+                        }
+                    }
+                    last_tilt = tilt;
                 }
-                last_tilt = tilt;
-            }
 
-            if (FallDetect_Check(&g_sensors_motion) == MSG_FALL_DOWN)
-            {
-                log_printf("[IMU] fall detected");
+                if (FallDetect_Check(&g_sensors_motion) == MSG_FALL_DOWN)
+                {
+                    log_printf("[IMU] fall detected");
+                }
             }
+        }
+        else
+        {
+            last_motion_tick = now;
+            last_tilt = MSG_TILT_NONE;
         }
 
         /* 1s：更新环境、电池与 RTC 时间数据 */
@@ -80,15 +164,19 @@ void AppDataTask(void *argument)
             RTC_ReadToBuffer();
             Buffer_Swap();
 
-            AppData_LogEnvBattery();
-            AppData_LogMotionTime();
+            /* 环境/运动日志仅亮屏时输出，息屏减少 UART 流量与格式化开销 */
+            if (screen_on)
+            {
+                AppData_LogEnvBattery();
+                AppData_LogMotionTime();
+            }
         }
 
         /* 每 10s：打印堆剩余/历史最低值与各任务栈历史最低水位（单位：字，1 字=4 字节） */
         if ((int32_t)(now - (last_mem_tick + mem_period)) >= 0)
         {
             last_mem_tick = now;
-            log_printf("[MEM] heap free=%lu min=%lu stk ui=%lu sto=%lu aud=%lu app=%lu key=%lu km=%lu led=%lu\r\n",
+            log_printf("[MEM] heap free=%lu min=%lu stk ui=%lu sto=%lu aud=%lu app=%lu key=%lu km=%lu led=%lu fft=%lu msk=%lu\r\n",
                        (unsigned long)xPortGetFreeHeapSize(),
                        (unsigned long)xPortGetMinimumEverFreeHeapSize(),
                        (unsigned long)uxTaskGetStackHighWaterMark(UITaskHandle),
@@ -97,14 +185,16 @@ void AppDataTask(void *argument)
                        (unsigned long)uxTaskGetStackHighWaterMark(AppDataTaskHandle),
                        (unsigned long)uxTaskGetStackHighWaterMark(KeyTaskHandle),
                        (unsigned long)uxTaskGetStackHighWaterMark(KeyManllegeTaskHandle),
-                       (unsigned long)uxTaskGetStackHighWaterMark(LEDTaskHandle));
+                       (unsigned long)uxTaskGetStackHighWaterMark(LEDTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(MusicFFTTaskHandle),
+                       (unsigned long)uxTaskGetStackHighWaterMark(MusicTaskHandle));
         }
 
         /* 计算最近截止期并按剩余 tick 阻塞，等待定时到期或其它任务通知 */
-        next = last_motion_tick + motion_period;
-        if ((int32_t)((last_1s_tick + second_period) - next) < 0)
+        next = last_1s_tick + second_period;
+        if (screen_on && ((int32_t)((last_motion_tick + motion_period) - next) < 0))
         {
-            next = last_1s_tick + second_period;
+            next = last_motion_tick + motion_period;
         }
         if ((int32_t)((last_mem_tick + mem_period) - next) < 0)
         {

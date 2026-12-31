@@ -15,21 +15,33 @@
 static sys_state_t s_state;
 static uint8_t     s_pins;
 static bool        s_pins_valid;
+/* 充电引脚原始态：BAT_CHG 为低（开漏低有效）= 正在充电 */
+static bool        s_pin_chg;
+/* SoC 判满锁存（带回差）：达到 SYS_STATE_FULL_SOC_ON 置位，降至 OFF 清除 */
+static bool        s_full_soc;
+/* 屏幕点亮标志：单字节原子读写，供其它任务在息屏时暂停 UI 相关处理 */
+static volatile bool s_screen_on;
+
+/* 由“USB 插入 + BAT_CHG 引脚 + SoC 判满锁存”推导充电中/已充满 */
+static void update_charge_state(void)
+{
+    bool usb = s_state.battery.usb_in;
+
+    s_state.battery.charging = usb && s_pin_chg && !s_full_soc;
+    s_state.battery.full     = usb && (!s_pin_chg || s_full_soc);
+}
 
 /* 把引脚电平解析出的布尔量写入状态结构体（不产生事件） */
 static void apply_pins_state(uint8_t pins)
 {
-    bool usb  = (pins & SYS_PIN_USB_IN) != 0U;
-    bool chg  = (pins & SYS_PIN_CHG) != 0U;
-    bool conn = (pins & SYS_PIN_BT_CONNECT) != 0U;
-    bool play = (pins & SYS_PIN_BT_PLAY) != 0U;
+    uint8_t pins_now = pins;
 
-    s_state.battery.usb_in   = usb;
-    s_state.battery.charging = usb && chg;      /* 插电且 BAT_CHG 高 = 充电中 */
-    s_state.battery.full     = usb && !chg;     /* 插电且 BAT_CHG 低 = 充满 */
-    s_state.bt.connected     = conn;
-    s_state.bt.playing       = conn && play;    /* 仅连接状态下才算播放 */
-    s_pins       = pins;
+    s_state.battery.usb_in = (pins_now & SYS_PIN_USB_IN) != 0U;
+    s_pin_chg              = (pins_now & SYS_PIN_CHG) != 0U;
+    update_charge_state();
+    s_state.bt.connected   = (pins_now & SYS_PIN_BT_CONNECT) != 0U;
+    s_state.bt.playing     = s_state.bt.connected && ((pins_now & SYS_PIN_BT_PLAY) != 0U);
+    s_pins       = pins_now;
     s_pins_valid = true;
 }
 
@@ -39,6 +51,8 @@ void SysState_Init(void)
     s_state.mp3.stopped = true;
     s_pins       = 0U;
     s_pins_valid = false;
+    s_pin_chg    = false;
+    s_full_soc   = false;
 }
 
 uint8_t SysState_ReadPins(void)
@@ -49,7 +63,8 @@ uint8_t SysState_ReadPins(void)
     {
         v |= SYS_PIN_USB_IN;
     }
-    if (HAL_GPIO_ReadPin(BAT_CHG_GPIO_Port, BAT_CHG_Pin) == GPIO_PIN_SET)
+    /* BAT_CHG 为开漏低有效：低电平 = 正在充电（与旧版固件一致） */
+    if (HAL_GPIO_ReadPin(BAT_CHG_GPIO_Port, BAT_CHG_Pin) == GPIO_PIN_RESET)
     {
         v |= SYS_PIN_CHG;
     }
@@ -96,8 +111,8 @@ uint32_t SysState_ApplyPins(void)
     chg       = (pins & SYS_PIN_CHG) != 0U;
     conn      = (pins & SYS_PIN_BT_CONNECT) != 0U;
     play      = (pins & SYS_PIN_BT_PLAY) != 0U;
-    charging  = usb && chg;
-    full      = usb && !chg;
+    charging  = usb && chg && !s_full_soc;
+    full      = usb && (!chg || s_full_soc);
     connected = conn;
     playing   = conn && play;
 
@@ -140,6 +155,31 @@ uint32_t SysState_ApplyPins(void)
 uint32_t SysState_ApplyEnv(float soc, float temp)
 {
     uint32_t evt = 0U;
+    bool was_charging = s_state.battery.charging;
+    bool was_full     = s_state.battery.full;
+
+    /* SoC 判满（带回差）：充电中达到 98% 视为充满 → 停止充电动画与彩虹灯，
+     * 报 CHG_FULL 事件提示“Battery full”；回落到 96% 以下才恢复充电中。 */
+    if (!s_full_soc)
+    {
+        if (soc >= SYS_STATE_FULL_SOC_ON)
+        {
+            s_full_soc = true;
+        }
+    }
+    else if (soc <= SYS_STATE_FULL_SOC_OFF)
+    {
+        s_full_soc = false;
+    }
+    update_charge_state();
+    if (s_state.battery.charging && !was_charging)
+    {
+        evt |= SYS_STATE_EVT_CHG_START;
+    }
+    if (s_state.battery.full && !was_full)
+    {
+        evt |= SYS_STATE_EVT_CHG_FULL;
+    }
 
     if (!s_state.battery.low)
     {
@@ -181,6 +221,12 @@ void SysState_UpdateScreen(bool on, bool dimmed)
 {
     s_state.screen.on     = on;
     s_state.screen.dimmed = dimmed;
+    s_screen_on           = on;
+}
+
+bool SysState_IsScreenOn(void)
+{
+    return s_screen_on;
 }
 
 void SysState_Get(sys_state_t *out)

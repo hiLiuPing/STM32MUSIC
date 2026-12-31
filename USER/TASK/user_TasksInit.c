@@ -18,6 +18,7 @@
 #include "user_MusicFFTTask.h"
 #include "user_MusicTask.h"
 #include "music_app.h"
+#include "music_manager.h"
 #include "storage_service.h"
 #include "audio_service.h"
 #include "music_event.h"
@@ -55,6 +56,7 @@ QueueHandle_t music_cmd_queue = NULL;
 QueueHandle_t font_req_queue = NULL;
 QueueHandle_t font_resp_queue = NULL;
 QueueHandle_t sys_evt_queue = NULL;
+QueueHandle_t media_cmd_queue = NULL;
 
 /* 硬件初始化完成标志 ------------------------------------------------------*/
 volatile uint8_t g_system_hw_ready = 0U;
@@ -104,13 +106,15 @@ void User_Tasks_Init(void)
     ui_key_queue = xQueueCreate(8, sizeof(key_event_t));
     LED_cmd_queue = xQueueCreate(5, sizeof(LED_EVT_t));
     storage_cmd_queue = xQueueCreate(3, sizeof(storage_cmd_t));
-    storage_resp_queue = xQueueCreate(1, sizeof(storage_resp_t));
+    /* 深度 2：允许 1 条超时迟到的旧响应暂存，配合请求 seq 匹配丢弃 */
+    storage_resp_queue = xQueueCreate(2, sizeof(storage_resp_t));
     audio_cmd_queue = xQueueCreate(4, sizeof(audio_cmd_t));
     music_evt_queue = xQueueCreate(6, sizeof(music_event_t));
     music_cmd_queue = xQueueCreate(5, sizeof(MusicCtrlCmd));
     font_req_queue = xQueueCreate(32, sizeof(font_req_t));
     font_resp_queue = xQueueCreate(16, sizeof(font_resp_t));
     sys_evt_queue = xQueueCreate(8, sizeof(uint32_t));
+    media_cmd_queue = xQueueCreate(4, sizeof(MediaCtrlCmd_t));
     User_Tasks_RequireHandle(Key_Power_queue);
     User_Tasks_RequireHandle(ui_key_queue);
     User_Tasks_RequireHandle(LED_cmd_queue);
@@ -122,6 +126,7 @@ void User_Tasks_Init(void)
     User_Tasks_RequireHandle(font_req_queue);
     User_Tasks_RequireHandle(font_resp_queue);
     User_Tasks_RequireHandle(sys_evt_queue);
+    User_Tasks_RequireHandle(media_cmd_queue);
 
     /* 2. 创建任务（优先级、栈深参考 music_blu_ai） */
     User_Tasks_RequireStatus(xTaskCreate(HardwareInitTask,
@@ -133,35 +138,35 @@ void User_Tasks_Init(void)
 
     User_Tasks_RequireStatus(xTaskCreate(KeyTask,
                                          "KeyTask",
-                                         256,
+                                         192,
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &KeyTaskHandle));
 
     User_Tasks_RequireStatus(xTaskCreate(KeyManllegeTask,
                                          "KeyManllegeTask",
-                                         256,
+                                         192,
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &KeyManllegeTaskHandle));
 
     User_Tasks_RequireStatus(xTaskCreate(LEDTask,
                                          "LEDTask",
-                                         256,
+                                         160,
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &LEDTaskHandle));
 
     User_Tasks_RequireStatus(xTaskCreate(AppDataTask,
                                          "AppDataTask",
-                                         512,
+                                         320,
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &AppDataTaskHandle));
 
     User_Tasks_RequireStatus(xTaskCreate(UITask,
                                          "UITask",
-                                         1024,
+                                         640,
                                          NULL,
                                          tskIDLE_PRIORITY + 2,
                                          &UITaskHandle));
@@ -169,7 +174,7 @@ void User_Tasks_Init(void)
     /* 存储任务：优先级 4，独占 FatFs（文件浏览/删除、MP3 读流、索引重建） */
     User_Tasks_RequireStatus(xTaskCreate(StorageTask,
                                          "StorageTask",
-                                         1280,
+                                         768,
                                          NULL,
                                          tskIDLE_PRIORITY + 4,
                                          &StorageTaskHandle));
@@ -177,7 +182,7 @@ void User_Tasks_Init(void)
     /* 音频任务：优先级 5，Helix 解码 + I2S DMA 输出 */
     User_Tasks_RequireStatus(xTaskCreate(AudioTask,
                                          "AudioTask",
-                                         1152,
+                                         512,
                                          NULL,
                                          tskIDLE_PRIORITY + 5,
                                          &AudioTaskHandle));
@@ -185,7 +190,7 @@ void User_Tasks_Init(void)
     /* 频谱任务：优先级 3，处理蓝牙 I2S3 RX DMA 半区数据并运行 FFT */
     User_Tasks_RequireStatus(xTaskCreate(MusicFFTTask,
                                          "MusicFFTTask",
-                                         512,
+                                         384,
                                          NULL,
                                          tskIDLE_PRIORITY + 3,
                                          &MusicFFTTaskHandle));

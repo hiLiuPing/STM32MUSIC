@@ -27,6 +27,8 @@
 #define AUDIO_IN_BUF_SIZE     4096U
 #define AUDIO_PROGRESS_MS     500U
 #define AUDIO_MAX_SAMPLES_PER_CH   1152U   /* MPEG1 Layer3 每帧最大 1152 样本/声道 */
+#define AUDIO_MIX_FRAMES      64U          /* 浮点 EQ/增益分块帧数（64 帧 = 512B 交错 float） */
+#define AUDIO_VOL_RAMP_MS     25U          /* 音量变化/起播淡入时长（消除拉链噪声与开机 POP） */
 
 /* 每曲响度归一化（ReplayGain 风格，仅衰减）：同一音量下不同母带响度的歌曲
  * 响度差异可达 6~12dB。每曲开头统计约 2s 有效音频的 RMS，对偏响的曲目施加
@@ -66,6 +68,9 @@ static int s_in_left = 0;
 static int16_t s_stage[AUDIO_MAX_SAMPLES_PER_CH * 2U] __attribute__((section(".ccmram")));
 static uint32_t s_stage_pos = 0U;
 static uint32_t s_stage_count = 0U;
+/* 浮点混音块：解码 PCM(int16) → float（归一化）→ EQ（原地 float）→ 音量/响度增益
+ * → 32bit I2S 打包。全程 float 直到写入 DMA 半区，避免 EQ 结果被截回 int16。 */
+static float s_mix[AUDIO_MIX_FRAMES * 2U] __attribute__((section(".ccmram")));
 
 static uint32_t s_session = 0U;
 static uint32_t s_track_id = 0U;
@@ -89,16 +94,24 @@ static uint32_t s_raw_peak = 0U;
 static uint32_t s_last_hb_ms = 0U;
 static uint32_t s_last_wait_log_ms = 0U;
 static int s_last_logged_chans = 0;
-/* 每曲响度归一化状态 */
+/* 每曲响度归一化状态（增益为线性浮点值，1.0 = 0dB；只衰减不提升） */
 static uint64_t s_norm_acc = 0U;        /* Σx²（左右声道合计） */
 static uint32_t s_norm_cnt = 0U;        /* 参与统计的样本数 */
 static uint32_t s_norm_seen = 0U;       /* 已解码样本数（每声道），用于超时 */
 static bool s_norm_measuring = true;
-static int32_t s_norm_gain_q15 = 32767; /* 当前生效的曲目增益 */
-static int32_t s_norm_from_q15 = 32767;
-static int32_t s_norm_to_q15 = 32767;
+static float s_norm_gain_f = 1.0f;      /* 当前生效的曲目增益 */
+static float s_norm_from_f = 1.0f;
+static float s_norm_to_f = 1.0f;
+static float s_norm_step_f = 0.0f;
 static uint32_t s_norm_ramp = 0U;
 static uint32_t s_norm_ramp_total = 0U;
+/* 软件音量增益（0~100 → (vol/100)^2，线性浮点；变化时 25ms 平滑过渡） */
+static float s_vol_gain_f = 0.0f;
+static float s_vol_from_f = 0.0f;
+static float s_vol_to_f = -1.0f;
+static float s_vol_step_f = 0.0f;
+static uint32_t s_vol_ramp = 0U;
+static uint32_t s_vol_ramp_total = 0U;
 static audio_cmd_t s_cmd;
 static music_event_t s_evt;
 static music_event_t s_evt_drop;
@@ -435,65 +448,131 @@ static void audio_norm_measure(int16_t l, int16_t r, uint32_t rate)
     {
         uint32_t mean = (uint32_t)(s_norm_acc / (uint64_t)s_norm_cnt);
         uint32_t rms = audio_isqrt_u32(mean);
+        uint32_t gain_milli = 1000U;
+
         if (rms > AUDIO_NORM_TARGET_RMS)
         {
-            int32_t g = (int32_t)(((uint32_t)AUDIO_NORM_TARGET_RMS * 32767UL) / rms);
-            if (g < AUDIO_NORM_MIN_Q15)
+            float g = (float)AUDIO_NORM_TARGET_RMS / (float)rms;
+            float gmin = (float)AUDIO_NORM_MIN_Q15 / 32768.0f;
+            if (g < gmin)
             {
-                g = AUDIO_NORM_MIN_Q15;
+                g = gmin;
             }
-            s_norm_from_q15 = s_norm_gain_q15;
-            s_norm_to_q15 = g;
+            s_norm_from_f = s_norm_gain_f;
+            s_norm_to_f = g;
             s_norm_ramp = 0U;
             s_norm_ramp_total = (rate * AUDIO_NORM_RAMP_MS) / 1000U;
             if (s_norm_ramp_total == 0U)
             {
                 s_norm_ramp_total = 1U;
             }
+            s_norm_step_f = (s_norm_to_f - s_norm_from_f) / (float)s_norm_ramp_total;
+            gain_milli = (uint32_t)(g * 1000.0f);
         }
-        audio_log_printf("[AUD] norm rms=%lu cnt=%lu gain=%ld\r\n",
+        audio_log_printf("[AUD] norm rms=%lu cnt=%lu gain=%lu\r\n",
                    (unsigned long)rms, (unsigned long)s_norm_cnt,
-                   (long)s_norm_to_q15);
+                   (unsigned long)gain_milli);
     }
 }
 
-/* 归一化增益平滑过渡（每样本调用一次，约 60ms 完成，避免音量突变） */
+/* 归一化增益平滑过渡（每样本调用一次，约 60ms 完成，线性浮点插值避免音量突变） */
 static void audio_norm_step(void)
 {
     if (s_norm_ramp < s_norm_ramp_total)
     {
         s_norm_ramp++;
-        s_norm_gain_q15 = s_norm_from_q15 +
-            ((s_norm_to_q15 - s_norm_from_q15) * (int32_t)s_norm_ramp) /
-                (int32_t)s_norm_ramp_total;
+        if (s_norm_ramp >= s_norm_ramp_total)
+        {
+            s_norm_gain_f = s_norm_to_f;
+        }
+        else
+        {
+            s_norm_gain_f += s_norm_step_f;
+        }
     }
 }
 
-/* 填充一个 DMA 半区：AUDIO_BSP_SAMPLES_PER_CH 个立体声 32bit I2S 帧。
- * 每帧 4 个半字：[L_MSB, L_LSB, R_MSB, R_LSB]（STM32F4 I2S 先发 MSB，SPI_DR 只
- * 有 16bit，需两次写入）。16bit 解码样本直接作为高 16 位（左移 16 位），低 16 位补 0。
- * 返回 DEC_OK 表示半区可播放（不足部分已补静音），DEC_NEED_DATA/EOF/ERROR 表示未写入有效音频。 */
-static int audio_fill_half(uint16_t *dst)
+/* 用户音量增益：目标 = (vol/100)^2（与旧 Q15 平方曲线一致：100%=0dB、50%≈-12dB）。
+ * 目标变化时从当前实际增益线性过渡到新目标，避免音量调节瞬间跳变（拉链噪声）。 */
+static void audio_vol_set_target(uint32_t rate)
 {
-    uint32_t filled = 0U;
     uint32_t vol = DAC_App_GetVolume();
-    int32_t gain_q15;
+    float target;
+    uint32_t n;
 
     if (vol > 100U)
     {
         vol = 100U;
     }
-    gain_q15 = (int32_t)((vol * vol * 32767UL) / 10000UL);
-    if (gain_q15 > 32767)
+    target = ((float)vol * (float)vol) / 10000.0f;
+    if ((target == s_vol_to_f) && (s_vol_ramp_total != 0U))
     {
-        gain_q15 = 32767;
+        return;
     }
+    if (rate == 0U)
+    {
+        rate = 44100U;
+    }
+    s_vol_to_f = target;
+    s_vol_from_f = s_vol_gain_f;
+    n = (rate * AUDIO_VOL_RAMP_MS) / 1000U;
+    if (n == 0U)
+    {
+        n = 1U;
+    }
+    s_vol_step_f = (s_vol_to_f - s_vol_from_f) / (float)n;
+    s_vol_ramp = 0U;
+    s_vol_ramp_total = n;
+}
+
+static void audio_vol_step(void)
+{
+    if (s_vol_ramp < s_vol_ramp_total)
+    {
+        s_vol_ramp++;
+        if (s_vol_ramp >= s_vol_ramp_total)
+        {
+            s_vol_gain_f = s_vol_to_f;
+        }
+        else
+        {
+            s_vol_gain_f += s_vol_step_f;
+        }
+    }
+}
+
+/* 浮点样本 → 有符号 32bit（满刻度 ±2^31），带饱和保护避免 wrap 爆音 */
+static int32_t audio_f32_to_s32(float y)
+{
+    if (y >= 2147483647.0f)
+    {
+        return 2147483647;
+    }
+    if (y <= -2147483648.0f)
+    {
+        return (-2147483647 - 1);
+    }
+    return (int32_t)y;
+}
+
+/* 填充一个 DMA 半区：AUDIO_BSP_SAMPLES_PER_CH 个立体声 32bit I2S 帧。
+ * 处理链：int16 解码样本 → float 归一化(s_mix) → 10 段 EQ（float 原地）→
+ * 用户音量×曲目响度增益（逐样本平滑）→ int32 满刻度 → 两个 16bit 半字。
+ * 每帧 4 个半字：[L_MSB, L_LSB, R_MSB, R_LSB]（STM32F4 I2S 先发 MSB，SPI_DR 只
+ * 有 16bit，需两次写入）。输出直接保留 32bit 精度（低 16 位携带数字增益的小数位），
+ * 不再经过 int16 二次量化。
+ * 返回 DEC_OK 表示半区可播放（不足部分已补静音），DEC_NEED_DATA/EOF/ERROR 表示未写入有效音频。 */
+static int audio_fill_half(uint16_t *dst)
+{
+    uint32_t filled = 0U;
+
+    audio_vol_set_target(s_sample_rate);
 
     while (filled < AUDIO_BSP_SAMPLES_PER_CH)
     {
         uint32_t avail;
         uint32_t need;
-        uint32_t i;
+        uint32_t done;
 
         if (s_stage_pos >= s_stage_count)
         {
@@ -523,70 +602,94 @@ static int audio_fill_half(uint16_t *dst)
             avail = need;
         }
 
-        /* 解码后的 MP3 PCM 原样喂给 FFT（取左声道，不受 EQ/音量增益影响），
-         * 随后对同一批样本做 10 段 EQ（原地修改，仅影响输出不影响频谱） */
+        /* 解码后的 MP3 PCM 原样喂给 FFT（取左声道，不受 EQ/音量增益影响） */
         if (s_sample_rate > 0U)
         {
             MusicFFT_Mp3FeedS16(&s_stage[s_stage_pos * 2U], avail, s_sample_rate);
             AudioEQ_SetSampleRate(s_sample_rate);
-            AudioEQ_Process(&s_stage[s_stage_pos * 2U], avail);
         }
 
-        for (i = 0U; i < avail; i++)
+        /* 分块（64 帧）转 float → EQ → 增益 → 打包，浮点块仅 512B（CCM） */
+        done = 0U;
+        while (done < avail)
         {
-            int16_t raw_l = s_stage[(s_stage_pos + i) * 2U];
-            int16_t raw_r = s_stage[(s_stage_pos + i) * 2U + 1U];
-            uint16_t *p = &dst[(filled + i) * AUDIO_BSP_HALFWORDS_PER_SAMPLE];
-            int32_t total_gain;
-            int32_t yl;
-            int32_t yr;
-            uint32_t al;
-            uint32_t ar;
-            uint32_t rl = (raw_l < 0) ? (uint32_t)(-(int32_t)raw_l) : (uint32_t)raw_l;
-            uint32_t rr = (raw_r < 0) ? (uint32_t)(-(int32_t)raw_r) : (uint32_t)raw_r;
+            uint32_t n = avail - done;
+            const int16_t *src = &s_stage[(s_stage_pos + done) * 2U];
+            uint32_t i;
 
-            if (s_norm_measuring)
+            if (n > AUDIO_MIX_FRAMES)
             {
-                audio_norm_measure(raw_l, raw_r, s_sample_rate);
+                n = AUDIO_MIX_FRAMES;
             }
-            else
+            for (i = 0U; i < n; i++)
             {
-                audio_norm_step();
+                s_mix[i * 2U] = (float)src[i * 2U] * (1.0f / 32768.0f);
+                s_mix[i * 2U + 1U] = (float)src[i * 2U + 1U] * (1.0f / 32768.0f);
+            }
+            if (s_sample_rate > 0U)
+            {
+                AudioEQ_ProcessF32(s_mix, n);
             }
 
-            /* 总增益 = 用户音量增益 × 曲目响度归一化增益（两者乘积 ≤ 32767² < 2³¹） */
-            total_gain = (gain_q15 * s_norm_gain_q15) >> 15;
-            if (total_gain > 32767)
+            for (i = 0U; i < n; i++)
             {
-                total_gain = 32767;
-            }
-            /* 32bit 输出精度：16bit 样本左对齐到 32bit 满刻度再缩放（等价于 (raw<<16)*g/32768），
-             * 低音量下仍保留完整分辨率，避免旧写法（低 16bit 恒 0）在 -52dB 时只剩约 5bit。 */
-            yl = raw_l * total_gain * 2;
-            yr = raw_r * total_gain * 2;
-            al = ((yl < 0) ? (uint32_t)(-yl) : (uint32_t)yl) >> 16;
-            ar = ((yr < 0) ? (uint32_t)(-yr) : (uint32_t)yr) >> 16;
+                int16_t raw_l = src[i * 2U];
+                int16_t raw_r = src[i * 2U + 1U];
+                uint16_t *p = &dst[(filled + done + i) * AUDIO_BSP_HALFWORDS_PER_SAMPLE];
+                uint32_t rl = (raw_l < 0) ? (uint32_t)(-(int32_t)raw_l) : (uint32_t)raw_l;
+                uint32_t rr = (raw_r < 0) ? (uint32_t)(-(int32_t)raw_r) : (uint32_t)raw_r;
+                uint32_t ul;
+                uint32_t ur;
+                uint32_t al;
+                uint32_t ar;
+                int32_t sl;
+                int32_t sr;
+                float gain;
 
-            if (al > s_peak)
-            {
-                s_peak = al;
+                if (s_norm_measuring)
+                {
+                    audio_norm_measure(raw_l, raw_r, s_sample_rate);
+                }
+                else
+                {
+                    audio_norm_step();
+                }
+                audio_vol_step();
+
+                /* 总增益 = 用户音量增益 × 曲目响度归一化增益（两者 ≤1，浮点逐样本平滑） */
+                gain = s_vol_gain_f * s_norm_gain_f;
+                sl = audio_f32_to_s32(s_mix[i * 2U] * gain * 2147483648.0f);
+                sr = audio_f32_to_s32(s_mix[i * 2U + 1U] * gain * 2147483648.0f);
+
+                /* 打包用的 ul/ur 必须是补码位模式；只有峰值统计 al/ar 取绝对值。
+                 * （此前误把绝对值当补码写进 I2S，导致负半周被翻正 → 全波整流失真） */
+                ul = (uint32_t)sl;
+                ur = (uint32_t)sr;
+                al = ((sl < 0) ? ((uint32_t)(-(sl + 1)) + 1U) : (uint32_t)sl) >> 16;
+                ar = ((sr < 0) ? ((uint32_t)(-(sr + 1)) + 1U) : (uint32_t)sr) >> 16;
+
+                if (al > s_peak)
+                {
+                    s_peak = al;
+                }
+                if (ar > s_peak)
+                {
+                    s_peak = ar;
+                }
+                if (rl > s_raw_peak)
+                {
+                    s_raw_peak = rl;
+                }
+                if (rr > s_raw_peak)
+                {
+                    s_raw_peak = rr;
+                }
+                p[0] = (uint16_t)(ul >> 16);        /* L_MSB */
+                p[1] = (uint16_t)(ul & 0xFFFFU);    /* L_LSB */
+                p[2] = (uint16_t)(ur >> 16);        /* R_MSB */
+                p[3] = (uint16_t)(ur & 0xFFFFU);    /* R_LSB */
             }
-            if (ar > s_peak)
-            {
-                s_peak = ar;
-            }
-            if (rl > s_raw_peak)
-            {
-                s_raw_peak = rl;
-            }
-            if (rr > s_raw_peak)
-            {
-                s_raw_peak = rr;
-            }
-            p[0] = (uint16_t)((uint32_t)yl >> 16);        /* L_MSB */
-            p[1] = (uint16_t)((uint32_t)yl & 0xFFFFU);    /* L_LSB */
-            p[2] = (uint16_t)((uint32_t)yr >> 16);        /* R_MSB */
-            p[3] = (uint16_t)((uint32_t)yr & 0xFFFFU);    /* R_LSB */
+            done += n;
         }
 
         filled += avail;
@@ -689,11 +792,20 @@ static void audio_start_new(const audio_cmd_t *cmd)
     s_norm_cnt = 0U;
     s_norm_seen = 0U;
     s_norm_measuring = true;
-    s_norm_gain_q15 = 32767;
-    s_norm_from_q15 = 32767;
-    s_norm_to_q15 = 32767;
+    s_norm_gain_f = 1.0f;
+    s_norm_from_f = 1.0f;
+    s_norm_to_f = 1.0f;
+    s_norm_step_f = 0.0f;
     s_norm_ramp = 0U;
     s_norm_ramp_total = 0U;
+    /* 音量增益从 0 开始：预填充阶段做 25ms 淡入，DMA 启动瞬间从静音平滑进入，
+     * 消除 HPEN 拉高时的开机"啪"声与首帧突变。 */
+    s_vol_gain_f = 0.0f;
+    s_vol_from_f = 0.0f;
+    s_vol_to_f = -1.0f;
+    s_vol_step_f = 0.0f;
+    s_vol_ramp = 0U;
+    s_vol_ramp_total = 0U;
 
     /* 重置 minimp3 解码器（清除上一曲残留的位池/IMDCT 重叠/QMF 状态） */
     memset(&s_decoder, 0, sizeof(s_decoder));
@@ -827,13 +939,13 @@ static void audio_prefill_step(void)
     if (s_prefill == 2U)
     {
         uint8_t vol = DAC_App_GetVolume();
-        uint32_t gain;
+        uint32_t gain_milli;
 
         if (vol > 100U)
         {
             vol = 100U;
         }
-        gain = ((uint32_t)vol * (uint32_t)vol * 32767UL) / 10000UL;
+        gain_milli = ((uint32_t)vol * (uint32_t)vol * 1000UL) / 10000UL;
         if (AudioBsp_Start() != 0)
         {
             audio_log_printf("[AUD] start fail\r\n");
@@ -844,9 +956,9 @@ static void audio_prefill_step(void)
         s_free_mask = 0U;
         s_last_hb_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         audio_update_mute();    /* 先启动 I2S DMA 再解除静音（HPEN 拉高），避免启动瞬间杂音与静默错位 */
-        audio_log_printf("[AUD] playing s=%lu rate=%lu vol=%u gain=%lu pk=%lu raw=%lu\r\n",
+        audio_log_printf("[AUD] playing s=%lu rate=%lu vol=%u gain_milli=%lu pk=%lu raw=%lu\r\n",
                    (unsigned long)s_session, (unsigned long)s_sample_rate,
-                   (unsigned)vol, (unsigned long)gain,
+                   (unsigned)vol, (unsigned long)gain_milli,
                    (unsigned long)s_peak, (unsigned long)s_raw_peak);
         DAC_App_LogPins();
         send_event((uint8_t)MUSIC_EVT_TRACK_STARTED, s_sample_rate, s_bitrate);
@@ -991,8 +1103,8 @@ static bool handle_cmd(const audio_cmd_t *cmd)
     {
         uint8_t v = (uint8_t)((cmd->arg32 > 100U) ? 100U : cmd->arg32);
         DAC_App_SetVolume(v);
-        audio_log_printf("[AUDIO] volume=%u gain=%lu\r\n", (unsigned)v,
-                   (unsigned long)(((uint32_t)v * (uint32_t)v * 32767UL) / 10000UL));
+        audio_log_printf("[AUDIO] volume=%u gain_milli=%lu\r\n", (unsigned)v,
+                   (unsigned long)(((uint32_t)v * (uint32_t)v * 1000UL) / 10000UL));
         break;
     }
     default:

@@ -12,7 +12,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define AUDIO_RING_SIZE   6144U     /* 约 4 帧 128kbps MP3 */
+/* 12KB：128kbps 约 0.75s、320kbps 约 0.30s 缓冲（原 6KB 在 SD 并发读字形/
+ * 文件浏览时余量不足，容易 underrun）。位于 CCMRAM，不占 SRAM1。 */
+#define AUDIO_RING_SIZE   12288U
 
 void AudioRing_Init(void);
 

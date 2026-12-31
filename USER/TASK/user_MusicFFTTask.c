@@ -7,8 +7,8 @@
 #include "i2s3_rx_bsp.h"
 #include "user_TasksInit.h"
 
-#define MUSIC_FFT_TASK_WAIT_MS 100U
-
+/* 频谱任务纯事件驱动：DMA 半区/错误中断通过任务通知唤醒，无需周期超时，
+ * 这样息屏（I2S3 DMA 停止）或静音时任务完全阻塞，不阻止 tickless 休眠。 */
 /* ================================================================ DMA ISR 钩子 */
 void I2s3RxBsp_DmaHalfIsr(void)
 {
@@ -58,7 +58,7 @@ void MusicFFTTask(void *argument)
         uint32_t notify_value = 0U;
 
         if (xTaskNotifyWait(0U, 0xFFFFFFFFUL, &notify_value,
-                            pdMS_TO_TICKS(MUSIC_FFT_TASK_WAIT_MS)) != pdPASS)
+                            portMAX_DELAY) != pdPASS)
         {
             continue;
         }

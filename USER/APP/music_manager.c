@@ -186,6 +186,7 @@ static void start_track(uint32_t index)
     }
     s_queue_index = index;
 
+    taskENTER_CRITICAL();
     s_state.session_id = s_session;
     s_state.track_id = s_session;
     s_state.song_id = song_id;
@@ -200,6 +201,7 @@ static void start_track(uint32_t index)
     s_state.file_size = 0U;
     s_state.sample_rate = 0U;
     snprintf(s_state.title, sizeof(s_state.title), "Loading...");
+    taskEXIT_CRITICAL();
 
     audio_log_printf("[MUSIC] start idx=%lu/%lu song=%lu s=%lu mode=%u\r\n",
                (unsigned long)index, (unsigned long)total,
@@ -215,8 +217,10 @@ static void handle_event(const music_event_t *evt)
     switch ((music_evt_type_t)evt->type)
     {
     case MUSIC_EVT_TRACK_LOADED:
+        taskENTER_CRITICAL();
         if (evt->session != s_state.session_id)
         {
+            taskEXIT_CRITICAL();
             break;
         }
         if (evt->title[0] != '\0')
@@ -227,22 +231,26 @@ static void handle_event(const music_event_t *evt)
         s_state.duration_ms = evt->value;
         s_state.file_size = evt->aux;
         s_state.position_ms = 0U;
+        taskEXIT_CRITICAL();
         break;
 
     case MUSIC_EVT_TRACK_STARTED:
-        if (evt->session != s_state.session_id)
+        taskENTER_CRITICAL();
+        if (evt->session == s_state.session_id)
         {
-            break;
+            s_state.buffering = false;
+            s_state.playing = true;
+            s_state.error = false;
+            s_state.sample_rate = evt->value;
         }
-        s_state.buffering = false;
-        s_state.playing = true;
-        s_state.error = false;
-        s_state.sample_rate = evt->value;
+        taskEXIT_CRITICAL();
         break;
 
     case MUSIC_EVT_PROGRESS:
+        taskENTER_CRITICAL();
         if (evt->session != s_state.session_id || evt->track_id != s_state.track_id)
         {
+            taskEXIT_CRITICAL();
             break;
         }
         s_state.position_ms = evt->value;
@@ -257,64 +265,88 @@ static void handle_event(const music_event_t *evt)
                 s_state.duration_ms = (uint32_t)est;
             }
         }
+        taskEXIT_CRITICAL();
         break;
 
     case MUSIC_EVT_TRACK_END:
-        if (evt->session != s_state.session_id || evt->track_id != s_state.track_id)
         {
-            break;
-        }
-        if (!s_state.playing)
-        {
-            break;
-        }
-        {
-            uint32_t total = queue_total();
-            uint32_t next;
+            uint32_t total;
+            uint32_t next = 0U;
+            int action = 0;     /* 0 无动作，1 重播当前，2 切到 next */
 
+            taskENTER_CRITICAL();
+            if ((evt->session != s_state.session_id) || (evt->track_id != s_state.track_id) ||
+                (!s_state.playing))
+            {
+                taskEXIT_CRITICAL();
+                break;
+            }
+            total = queue_total();
             if (total == 0U)
             {
                 s_state.playing = false;
+                taskEXIT_CRITICAL();
                 break;
             }
             if (s_mode == PLAY_MODE_REPEAT_ONE)
             {
-                start_track(s_queue_index);
-                break;
+                action = 1;
+                next = s_queue_index;
             }
-            next = s_queue_index + 1U;
-            if (next >= total)
+            else
             {
-                if (s_mode == PLAY_MODE_ORDER)
+                next = s_queue_index + 1U;
+                if (next >= total)
                 {
-                    s_state.playing = false;
-                    s_state.paused = false;
-                    s_state.buffering = false;
-                    s_state.position_ms = s_state.duration_ms;
-                    break;
+                    if (s_mode == PLAY_MODE_ORDER)
+                    {
+                        s_state.playing = false;
+                        s_state.paused = false;
+                        s_state.buffering = false;
+                        s_state.position_ms = s_state.duration_ms;
+                        action = 0;
+                    }
+                    else
+                    {
+                        next = 0U;
+                        if (s_mode == PLAY_MODE_SHUFFLE)
+                        {
+                            /* 一轮播完重新洗牌（不保留旧首曲，避免每轮都以同一首开头） */
+                            shuffle_build(0xFFFFFFFFU, 0U);
+                        }
+                        action = 2;
+                    }
                 }
-                next = 0U;
-                if (s_mode == PLAY_MODE_SHUFFLE)
+                else
                 {
-                    /* 一轮播完重新洗牌（不保留旧首曲，避免每轮都以同一首开头） */
-                    shuffle_build(0xFFFFFFFFU, 0U);
+                    action = 2;
                 }
             }
-            audio_log_printf("[MUSIC] end idx=%lu mode=%u -> next=%lu\r\n",
-                       (unsigned long)s_queue_index, (unsigned)s_mode, (unsigned long)next);
-            start_track(next);
+            taskEXIT_CRITICAL();
+
+            if (action == 1)
+            {
+                start_track(next);
+            }
+            else if (action == 2)
+            {
+                audio_log_printf("[MUSIC] end idx=%lu mode=%u -> next=%lu\r\n",
+                           (unsigned long)s_queue_index, (unsigned)s_mode, (unsigned long)next);
+                start_track(next);
+            }
         }
         break;
 
     case MUSIC_EVT_ERROR:
-        if (evt->session != 0U && evt->session != s_state.session_id)
+        taskENTER_CRITICAL();
+        if (evt->session == 0U || evt->session == s_state.session_id)
         {
-            break;
+            s_state.error = true;
+            s_state.buffering = false;
+            s_state.playing = false;
+            s_state.paused = false;
         }
-        s_state.error = true;
-        s_state.buffering = false;
-        s_state.playing = false;
-        s_state.paused = false;
+        taskEXIT_CRITICAL();
         break;
 
     case MUSIC_EVT_REBUILD_DONE:
@@ -381,9 +413,16 @@ void MusicMgr_PlayAll(void)
 
 void MusicMgr_Toggle(void)
 {
-    if (s_state.playing)
+    bool playing;
+    bool paused;
+
+    taskENTER_CRITICAL();
+    playing = s_state.playing;
+    paused = s_state.paused;
+    taskEXIT_CRITICAL();
+    if (playing)
     {
-        if (s_state.paused)
+        if (paused)
         {
             MusicMgr_Resume();
         }
@@ -407,21 +446,37 @@ void MusicMgr_Toggle(void)
 
 void MusicMgr_Pause(void)
 {
+    bool do_pause = false;
+
+    taskENTER_CRITICAL();
     if (s_state.playing && !s_state.paused)
+    {
+        s_state.paused = true;
+        do_pause = true;
+    }
+    taskEXIT_CRITICAL();
+    if (do_pause)
     {
         audio_log_printf("[MUSIC] pause s=%lu\r\n", (unsigned long)s_state.session_id);
         send_audio_cmd((uint8_t)AUDIO_CMD_PAUSE, 0U, s_state.session_id, s_state.track_id);
-        s_state.paused = true;
     }
 }
 
 void MusicMgr_Resume(void)
 {
+    bool do_resume = false;
+
+    taskENTER_CRITICAL();
     if (s_state.playing && s_state.paused)
+    {
+        s_state.paused = false;
+        do_resume = true;
+    }
+    taskEXIT_CRITICAL();
+    if (do_resume)
     {
         audio_log_printf("[MUSIC] resume s=%lu\r\n", (unsigned long)s_state.session_id);
         send_audio_cmd((uint8_t)AUDIO_CMD_RESUME, 0U, s_state.session_id, s_state.track_id);
-        s_state.paused = false;
     }
 }
 
@@ -500,12 +555,14 @@ void MusicMgr_Stop(void)
     {
         s_session = 1U;
     }
+    taskENTER_CRITICAL();
     s_state.session_id = s_session;
     s_state.track_id = s_session;
     s_state.playing = false;
     s_state.paused = false;
     s_state.buffering = false;
     s_state.position_ms = 0U;
+    taskEXIT_CRITICAL();
 
     audio_log_printf("[MUSIC] stop s=%lu\r\n", (unsigned long)s_session);
     send_audio_cmd((uint8_t)AUDIO_CMD_STOP, 0U, s_session, s_session);
@@ -519,7 +576,9 @@ void MusicMgr_SetMode(uint8_t mode)
         mode = 0U;
     }
     s_mode = (PlayMode_t)mode;
+    taskENTER_CRITICAL();
     s_state.play_mode = mode;
+    taskEXIT_CRITICAL();
     if (s_mode == PLAY_MODE_SHUFFLE)
     {
         uint32_t total = queue_total();
@@ -542,7 +601,9 @@ void MusicMgr_SetVolume(uint8_t volume)
     }
     audio_log_printf("[MUSIC] setvol %u->%u\r\n", (unsigned)s_volume, (unsigned)volume);
     s_volume = volume;
+    taskENTER_CRITICAL();
     s_state.volume = volume;
+    taskEXIT_CRITICAL();
     send_audio_cmd((uint8_t)AUDIO_CMD_SET_VOLUME, volume, s_state.session_id, s_state.track_id);
 }
 
@@ -557,7 +618,9 @@ void MusicMgr_GetState(MusicState_t *out)
     {
         return;
     }
+    taskENTER_CRITICAL();
     *out = s_state;
+    taskEXIT_CRITICAL();
     if (out->playlist_count == 0U)
     {
         uint32_t n = queue_total();

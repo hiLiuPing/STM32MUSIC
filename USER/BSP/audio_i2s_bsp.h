@@ -13,8 +13,10 @@
  *  - STM32F4 的 I2S 数据寄存器只有 16bit，32bit 帧每个采样必须写两次 SPI_DR：
  *    先写 MSB 半字、再写 LSB 半字，DMA 数据宽度为 HALFWORD。
  *  - 一个立体声采样帧占 4 个半字：[L_MSB, L_LSB, R_MSB, R_LSB]。
- *  - 解码出的 16bit 样本左移 16 位放进 32bit 帧（MSB 半字=样本，LSB 半字=0）。
- *  - 半区 576 个立体声帧 = 2304 半字 = 4608 字节，两半区共 9KB，放 SRAM1(.bss)。
+ *  - 解码出的 16bit 样本左移 16 位放进 32bit 帧（并叠加 32bit 精度数字增益）。
+ *  - 半区 1024 个立体声帧 = 4096 半字 = 8192 字节，两半区共 16KB，放 SRAM1(.bss)。
+ *    44.1kHz 下半区 23.2ms、整缓冲 46.4ms（原 576 帧/半区仅 13ms/半区、26ms 总缓冲，
+ *    解码+EQ+FFT 或 SD 读抖动稍大就会欠流；本次扩大到 1024 帧使单次补数时限提高约 78%）。
  *
  * DMA 句柄直接复用 CubeMX 在 i2s.c 中定义的 hdma_spi2_tx：
  *  - stm32f4xx_it.c 的 DMA1_Stream4_IRQHandler 已派发到 &hdma_spi2_tx；
@@ -24,7 +26,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define AUDIO_BSP_SAMPLES_PER_CH        576U    /* 每个 DMA 半区的每声道采样数 */
+#define AUDIO_BSP_SAMPLES_PER_CH        1024U   /* 每个 DMA 半区的每声道采样数 */
 #define AUDIO_BSP_HALFWORDS_PER_SAMPLE  4U      /* 32bit L/R：L_MSB,L_LSB,R_MSB,R_LSB */
 #define AUDIO_BSP_HALFWORDS_PER_HALF    (AUDIO_BSP_SAMPLES_PER_CH * AUDIO_BSP_HALFWORDS_PER_SAMPLE)
 

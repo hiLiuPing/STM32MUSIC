@@ -11,6 +11,7 @@
 #include "lumen_port.h"
 #include "sensors_app.h"
 #include "sys_state_app.h"
+#include "settings_store_app.h"
 #include "log.h"
 
 /* 充电中的电池图标：4 格电量按 250ms 逐格点亮循环（固定外框 + 逐个填充格）。 */
@@ -47,9 +48,11 @@ const int32_t app_defaults[S_COUNT] = {
 void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 {
     lm_datetime_t now;
+    sensor_snapshot_t env;
     char buf[24];
     float x = 8.f;
 
+    Sensors_GetSnapshot(&env);
     lm_now(ui, &now);
     lm_font(g, LM_FONT_TINY);
     snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.min);
@@ -57,7 +60,7 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 
     /* 温度：SHT40，一位小数 + °C（° 为外置字库 0x00B0 字形） */
     {
-        float t = g_sensors_environment.temp;
+        float t = env.temp;
         int ti = (int)(t * 10.f + ((t >= 0.f) ? 0.5f : -0.5f));
         int ta = (ti < 0) ? -ti : ti;
         snprintf(buf, sizeof(buf), "%s%d.%d\xC2\xB0" "C",
@@ -67,7 +70,7 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 
     /* 电池：图标（充电动画 / 低电量闪烁 / 普通电量条） + 百分比 */
     {
-        float soc = g_sensors_battery.soc;
+        float soc = env.soc;
         sys_state_t st;
 
         if (soc < 0.f) soc = 0.f;
@@ -104,8 +107,14 @@ void app_status_bar(lm_ui_t *ui, lm_gfx_t *g, float y)
 /* 设置项 -> MusicManager 同步：设置菜单/弹窗修改后立即生效 */
 static void app_setting_changed(void *ctx, int id, int32_t old_v, int32_t new_v)
 {
-    (void)ctx;
+    lm_ui_t *ui = (lm_ui_t *)ctx;
+
     audio_log_printf("[UI] setting id=%d %ld->%ld\r\n", id, (long)old_v, (long)new_v);
+    /* 延迟 3s 写入内部 Flash（由 AppDataTask 周期执行 SettingsStore_Service 落盘） */
+    if (ui != NULL)
+    {
+        SettingsStore_RequestSave(ui->settings.v, S_COUNT);
+    }
     if (id == S_PLAY_MODE)
     {
         MusicMgr_SetMode((uint8_t)new_v);
@@ -167,7 +176,19 @@ void app_init_hooks(lm_ui_t *ui)
         }
     }
 
-    lm_subscribe(&ui->settings, app_setting_changed, NULL);
+    lm_subscribe(&ui->settings, app_setting_changed, ui);
+    /* 自动息屏上限 600 秒（0 = 不息屏）：兼容旧配置/异常存储值，统一钳制 */
+    {
+        int32_t sleep_s = lm_setting(ui, LM_S_AUTOSLEEP);
+        if (sleep_s < 0)
+        {
+            lm_setting_set(ui, LM_S_AUTOSLEEP, 0);
+        }
+        else if (sleep_s > 600)
+        {
+            lm_setting_set(ui, LM_S_AUTOSLEEP, 600);
+        }
+    }
     MusicMgr_SetMode((uint8_t)lm_setting(ui, S_PLAY_MODE));
     MusicMgr_SetVolume((uint8_t)lm_setting(ui, S_VOLUME));
     /* 默认内部 MP3 软解通道已由 DAC_App_Init 配置；仅当设置为蓝牙输入时切换 */

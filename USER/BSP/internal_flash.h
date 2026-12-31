@@ -4,8 +4,10 @@
 /*
  * STM32F407 内部 Flash 参数区 BSP（Sector 1, 0x08004000~0x08007FFF, 16KB）。
  *
- * 分区见 flash_layout.h：Sector 0 放 Bootloader，Sector 1 专用于掉电保存的应用配置，
- * APP 从 Sector 2（0x08008000）开始。擦除粒度为整个 Sector 1（16KB）。
+ * 分区见 flash_layout.h：Sector 0 放 Bootloader；Sector 1 为掉电配置参数区，
+ * 前 1KB（偏移 0x000~0x3FF）保留给 Bootloader 固件描述符槽位，APP 配置日志
+ * 从偏移 0x400 开始；APP 固件从 Sector 2（0x08008000）开始。
+ * 擦除粒度为整个 Sector 1（16KB）。
  * 只提供裸读写/擦除，记录格式与掉电安全策略由 APP 层 settings_store_app 负责。
  */
 

@@ -43,6 +43,8 @@ typedef struct
 } music_fft_runtime_t;
 
 static music_fft_runtime_t s_fft;
+/* 界面活动标志：息屏时停止频谱计算与蓝牙 I2S3 接收，节省 CPU/功耗 */
+static volatile bool s_ui_active = true;
 
 /* 大数组放 CCM（CPU 专用，节省 SRAM1；不参与 DMA） */
 static float s_window[MUSIC_FFT_SIZE] __attribute__((section(".ccmram")));
@@ -299,6 +301,10 @@ void MusicFFT_Mp3FeedS16(const int16_t *stereo, uint32_t frames, uint32_t sample
 {
     uint32_t i;
 
+    if (!s_ui_active)
+    {
+        return;
+    }
     if (!s_fft.inited || stereo == NULL || frames == 0U || sample_rate_hz == 0U)
     {
         return;
@@ -358,6 +364,13 @@ int MusicFFT_BtStart(uint32_t sample_rate_hz)
     fft_configure_rate(sample_rate_hz);
     s_fft.source = (uint8_t)MUSIC_FFT_SRC_BT;
 
+    if (!s_ui_active)
+    {
+        /* 息屏时只记录蓝牙数据源，不启动 I2S3 DMA；亮屏后由 SetUiActive(true) 恢复 */
+        log_printf("[FFT] bt deferred (screen off)\r\n");
+        return 0;
+    }
+
     rc = I2s3RxBsp_Start(sample_rate_hz);
     if (rc != 0)
     {
@@ -386,7 +399,8 @@ void MusicFFT_BtProcessHalf(uint8_t half_index)
     uint16_t slots;
     uint16_t slot;
 
-    if (!s_fft.inited || half_index > 1U || s_fft.source != (uint8_t)MUSIC_FFT_SRC_BT)
+    if (!s_ui_active || !s_fft.inited || half_index > 1U ||
+        s_fft.source != (uint8_t)MUSIC_FFT_SRC_BT)
     {
         return;
     }
@@ -417,14 +431,81 @@ void MusicFFT_BtHandleError(void)
         return;
     }
 
-    log_printf("[FFT] bt rx error, restart\r\n");
     I2s3RxBsp_Stop();
+    if (!s_ui_active)
+    {
+        /* 息屏期间不重启 DMA，保留 BT 数据源，亮屏后恢复 */
+        return;
+    }
+
+    log_printf("[FFT] bt rx error, restart\r\n");
     fft_runtime_reset();
     if (I2s3RxBsp_Start(s_fft.sample_rate) != 0)
     {
         s_fft.source = (uint8_t)MUSIC_FFT_SRC_NONE;
         log_printf("[FFT] bt restart failed\r\n");
     }
+}
+
+/* 息屏/亮屏切换：息屏停止频谱计算与蓝牙 I2S3 接收，亮屏恢复当前数据源。 */
+void MusicFFT_SetUiActive(bool active)
+{
+    bool was_bt;
+
+    if (s_ui_active == active)
+    {
+        return;
+    }
+    if (!s_fft.inited)
+    {
+        s_ui_active = active;
+        return;
+    }
+
+    taskENTER_CRITICAL();
+    was_bt = (s_fft.source == (uint8_t)MUSIC_FFT_SRC_BT);
+    s_ui_active = active;
+    if (!active && (s_fft.source == (uint8_t)MUSIC_FFT_SRC_MP3))
+    {
+        /* MP3 频谱在 AudioTask 内计算，置源为 NONE 后 AudioTask 会直接跳过 */
+        s_fft.source = (uint8_t)MUSIC_FFT_SRC_NONE;
+        fft_runtime_reset();
+    }
+    taskEXIT_CRITICAL();
+
+    if (!active)
+    {
+        if (was_bt)
+        {
+            I2s3RxBsp_Stop();
+            taskENTER_CRITICAL();
+            fft_runtime_reset();
+            taskEXIT_CRITICAL();
+        }
+        log_printf("[FFT] paused (screen off)\r\n");
+    }
+    else if (was_bt)
+    {
+        if (I2s3RxBsp_Start(s_fft.sample_rate) != 0)
+        {
+            taskENTER_CRITICAL();
+            if (s_fft.source == (uint8_t)MUSIC_FFT_SRC_BT)
+            {
+                s_fft.source = (uint8_t)MUSIC_FFT_SRC_NONE;
+            }
+            taskEXIT_CRITICAL();
+            log_printf("[FFT] bt resume failed\r\n");
+        }
+        else
+        {
+            log_printf("[FFT] resumed (screen on)\r\n");
+        }
+    }
+}
+
+bool MusicFFT_IsUiActive(void)
+{
+    return s_ui_active;
 }
 
 /* ================================================================ 查询 */

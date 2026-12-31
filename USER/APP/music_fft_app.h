@@ -55,6 +55,11 @@ void MusicFFT_BtStop(void);
 void MusicFFT_BtProcessHalf(uint8_t half_index);
 void MusicFFT_BtHandleError(void);
 
+/* 界面活动开关：息屏时置 false，暂停 MP3 FFT 计算与蓝牙 I2S3 DMA 接收；
+ * 亮屏恢复后自动重启当前数据源。默认 true（保持上电行为）。 */
+void MusicFFT_SetUiActive(bool active);
+bool MusicFFT_IsUiActive(void);
+
 /* 查询/复位 ----------------------------------------------------------- */
 bool MusicFFT_IsActive(void);
 void MusicFFT_Reset(void);       /* 清空频谱累积与柱高，不切换数据源 */

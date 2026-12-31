@@ -4,7 +4,8 @@
 /*
  * 10 段图形均衡器（仅作用于内部 MP3 软解 PCM；蓝牙通道硬件直通 DAC 不经过 MCU）。
  *
- * 处理位置：AudioTask 解码后的 PCM（16bit 立体声交错）→ EQ → 音量/响度增益 → I2S2。
+ * 处理位置：AudioTask 解码后的 PCM（int16）先在浮点域完成 EQ → 音量/响度增益 →
+ *           32bit I2S 打包，全程不再把 EQ 结果截回 int16，避免二次量化与削波。
  * 滤波器：每段一个 RBJ peaking biquad（Q=1.414，约 1 倍频程），10 段级联；
  *         中心频率 31/62/125/250/500/1k/2k/4k/8k/16k Hz，增益 -6~+6dB，步进 1dB。
  * 线程模型：UI 只改预设/自定义增益并递增版本号（无阻塞）；AudioTask 在音频块开头
@@ -51,8 +52,10 @@ void AudioEQ_SetSampleRate(uint32_t sample_rate_hz);
 /* 清滤波器历史状态（由 AudioTask 在切歌/停止时调用） */
 void AudioEQ_Reset(void);
 
-/* 处理一段 16bit 立体声交错 PCM（原地修改；仅 AudioTask 调用） */
-void AudioEQ_Process(int16_t *interleaved, uint32_t frames);
+/* 处理一段浮点立体声交错 PCM（归一化到 [-1,1)，原地修改；仅 AudioTask 调用）。
+ * 输入/输出均为 float：避免原先 int16 → float → int16 的二次量化与削波；
+ * 未启用 EQ 时直接返回（输入保持原样）。 */
+void AudioEQ_ProcessF32(float *interleaved, uint32_t frames);
 
 /* 预设名 / 频段标签（UI 显示用；英文源串，由翻译层翻译） */
 const char *AudioEQ_PresetName(uint8_t preset);

@@ -182,7 +182,7 @@ static void eq_recompute(void)
     memset(s_z2, 0, sizeof(s_z2));
 }
 
-void AudioEQ_Process(int16_t *interleaved, uint32_t frames)
+void AudioEQ_ProcessF32(float *interleaved, uint32_t frames)
 {
     uint32_t ver = s_req_version;
 
@@ -205,8 +205,8 @@ void AudioEQ_Process(int16_t *interleaved, uint32_t frames)
 
         for (i = 0U; i < n; i++)
         {
-            s_buf[0][i] = (float)interleaved[2U * i];
-            s_buf[1][i] = (float)interleaved[2U * i + 1U];
+            s_buf[0][i] = interleaved[2U * i];
+            s_buf[1][i] = interleaved[2U * i + 1U];
         }
 
         for (b = 0U; b < AUDIO_EQ_BANDS; b++)
@@ -252,13 +252,13 @@ void AudioEQ_Process(int16_t *interleaved, uint32_t frames)
 
             for (ch = 0; ch < 2; ch++)
             {
+                /* 浮点域继续传递：前级衰减后仅做安全限幅，保留完整小数位给
+                 * 后面的音量/响度增益与 32bit I2S 量化，避免 int16 截断。 */
                 float y = s_buf[ch][i] * s_preamp;
-                int32_t v;
 
-                if (y > 32767.f) y = 32767.f;
-                if (y < -32768.f) y = -32768.f;
-                v = (int32_t)(y + ((y >= 0.f) ? 0.5f : -0.5f));
-                interleaved[2U * i + (uint32_t)ch] = (int16_t)v;
+                if (y > 1.0f) y = 1.0f;
+                if (y < -1.0f) y = -1.0f;
+                interleaved[2U * i + (uint32_t)ch] = y;
             }
         }
 

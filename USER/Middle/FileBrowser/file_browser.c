@@ -11,6 +11,48 @@
 /* UI 任务单线程调用，使用静态收发缓冲避免占用 UI 任务栈 */
 static storage_cmd_t s_cmd;
 static storage_resp_t s_resp;
+static uint32_t s_req_seq;      /* 同步请求序号：与响应 seq 匹配，丢弃迟到/错配响应 */
+
+/* 丢弃响应队列里所有过期响应（上一次超时后迟到的回复），避免影响本次等待 */
+static void fb_drain_resp(void)
+{
+    storage_resp_t stale;
+
+    if (storage_resp_queue == NULL)
+    {
+        return;
+    }
+    while (xQueueReceive(storage_resp_queue, &stale, 0U) == pdTRUE)
+    {
+    }
+}
+
+/* 等待 req 类型且 seq 匹配的响应；超时返回 false。其它响应直接丢弃。 */
+static bool fb_wait_resp(uint8_t req, uint32_t seq, TickType_t start, uint32_t timeout_ms)
+{
+    TickType_t total = pdMS_TO_TICKS(timeout_ms);
+
+    for (;;)
+    {
+        TickType_t elapsed = xTaskGetTickCount() - start;
+        TickType_t remain;
+
+        if (elapsed >= total)
+        {
+            return false;
+        }
+        remain = total - elapsed;
+        if (xQueueReceive(storage_resp_queue, &s_resp, remain) != pdTRUE)
+        {
+            return false;
+        }
+        if ((s_resp.req == req) && (s_resp.seq == seq))
+        {
+            return true;
+        }
+        /* 其它类型/序号的迟到响应：丢弃后继续等待 */
+    }
+}
 
 static void cache_invalidate(file_browser_t *fb)
 {
@@ -34,9 +76,11 @@ static int fb_fetch_page(file_browser_t *fb, uint32_t page, fb_page_cache_t *out
         return -1;
     }
 
+    fb_drain_resp();
     memset(&s_cmd, 0, sizeof(s_cmd));
     s_cmd.type = (uint8_t)STORAGE_CMD_FB_LIST;
     s_cmd.arg32 = page;
+    s_cmd.seq = ++s_req_seq;
     snprintf(s_cmd.path, sizeof(s_cmd.path), "%s", fb->path);
 
     if (xQueueSend(storage_cmd_queue, &s_cmd, pdMS_TO_TICKS(200U)) != pdTRUE)
@@ -47,13 +91,9 @@ static int fb_fetch_page(file_browser_t *fb, uint32_t page, fb_page_cache_t *out
     {
         (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
     }
-    if (xQueueReceive(storage_resp_queue, &s_resp, pdMS_TO_TICKS(FB_RESP_TIMEOUT_MS)) != pdTRUE)
+    if (!fb_wait_resp((uint8_t)STORAGE_CMD_FB_LIST, s_cmd.seq, xTaskGetTickCount(), FB_RESP_TIMEOUT_MS))
     {
         return -3;
-    }
-    if (s_resp.req != (uint8_t)STORAGE_CMD_FB_LIST)
-    {
-        return -4;
     }
     if (s_resp.status != 0)
     {
@@ -335,8 +375,10 @@ int FileBrowser_DeleteSelected(file_browser_t *fb)
     }
     path_join(fb->path, e->name, full, sizeof(full));
 
+    fb_drain_resp();
     memset(&s_cmd, 0, sizeof(s_cmd));
     s_cmd.type = (uint8_t)STORAGE_CMD_FB_DELETE;
+    s_cmd.seq = ++s_req_seq;
     snprintf(s_cmd.path, sizeof(s_cmd.path), "%s", full);
 
     if (xQueueSend(storage_cmd_queue, &s_cmd, pdMS_TO_TICKS(200U)) != pdTRUE)
@@ -347,13 +389,9 @@ int FileBrowser_DeleteSelected(file_browser_t *fb)
     {
         (void)xTaskNotify(StorageTaskHandle, STORAGE_NOTIFY_CMD, eSetBits);
     }
-    if (xQueueReceive(storage_resp_queue, &s_resp, pdMS_TO_TICKS(FB_RESP_TIMEOUT_MS)) != pdTRUE)
+    if (!fb_wait_resp((uint8_t)STORAGE_CMD_FB_DELETE, s_cmd.seq, xTaskGetTickCount(), FB_RESP_TIMEOUT_MS))
     {
         return -4;
-    }
-    if (s_resp.req != (uint8_t)STORAGE_CMD_FB_DELETE)
-    {
-        return -5;
     }
     rc = (int)s_resp.status;
     if (rc == 0)

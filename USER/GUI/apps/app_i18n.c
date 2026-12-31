@@ -108,6 +108,7 @@ static const i18n_pair_t s_zh[] = {
     { "Charging",                       "正在充电" },
     { "Battery full",                   "电池已充满" },
     { "Low battery",                    "电量低" },
+    { "Low battery, power off",         "电量过低，即将关机" },
     { "High temperature",               "温度过高" },
     { "Bluetooth connected",            "蓝牙已连接" },
     { "Bluetooth disconnected",         "蓝牙已断开" },

@@ -226,16 +226,29 @@ static int32_t AppData_Scale10(float v)
  */
 void AppData_LogEnvBattery(void)
 {
-    int32_t t10 = AppData_Scale10(g_sensors_environment.temp);
-    int32_t h10 = AppData_Scale10(g_sensors_environment.hum);
-    int32_t s10 = AppData_Scale10(g_sensors_battery.soc);
-    int32_t vbat_mv = (int32_t)(g_sensors_battery.voltage * 1000.0f + 0.5f);
-    int32_t ta = (t10 < 0) ? -t10 : t10;
-    int32_t ha = (h10 < 0) ? -h10 : h10;
-    int32_t sa = (s10 < 0) ? -s10 : s10;
-    const char *ts = (t10 < 0) ? "-" : "";
-    const char *hs = (h10 < 0) ? "-" : "";
-    const char *ss = (s10 < 0) ? "-" : "";
+    sensor_snapshot_t snap;
+    int32_t t10;
+    int32_t h10;
+    int32_t s10;
+    int32_t vbat_mv;
+    int32_t ta;
+    int32_t ha;
+    int32_t sa;
+    const char *ts;
+    const char *hs;
+    const char *ss;
+
+    Sensors_GetSnapshot(&snap);
+    t10 = AppData_Scale10(snap.temp);
+    h10 = AppData_Scale10(snap.hum);
+    s10 = AppData_Scale10(snap.soc);
+    vbat_mv = (int32_t)(snap.voltage * 1000.0f + 0.5f);
+    ta = (t10 < 0) ? -t10 : t10;
+    ha = (h10 < 0) ? -h10 : h10;
+    sa = (s10 < 0) ? -s10 : s10;
+    ts = (t10 < 0) ? "-" : "";
+    hs = (h10 < 0) ? "-" : "";
+    ss = (s10 < 0) ? "-" : "";
 
     // log_printf("[ENV] temp=%s%d.%d hum=%s%d.%d",
     //            ts, (int)(ta / 10), (int)(ta % 10),
@@ -254,12 +267,12 @@ void AppData_LogMotionTime(void)
     char time_str[16] = "00:00";
 
     Time_Format(time_str);
-    log_printf("[IMU] x=%d y=%d z=%d tilt=%d",
-               (int)g_sensors_motion.x[buf],
-               (int)g_sensors_motion.y[buf],
-               (int)g_sensors_motion.z[buf],
-               (int)current_raw_direction);
-    log_printf("[TIME] %s", time_str);
+    // log_printf("[IMU] x=%d y=%d z=%d tilt=%d",
+    //            (int)g_sensors_motion.x[buf],
+    //            (int)g_sensors_motion.y[buf],
+    //            (int)g_sensors_motion.z[buf],
+    //            (int)current_raw_direction);
+    // log_printf("[TIME] %s", time_str);
 }
 
 /* =========================================================================

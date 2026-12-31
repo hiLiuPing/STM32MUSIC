@@ -55,6 +55,15 @@ typedef struct
     uint8_t volume;
 } MusicState_t;
 
+/* 跨任务媒体控制命令（AppDataTask 手势判定 -> UITask，按当前音源分发到蓝牙/MP3）。 */
+typedef enum
+{
+    MEDIA_CTRL_VOL_UP = 0,
+    MEDIA_CTRL_VOL_DOWN,
+    MEDIA_CTRL_PREV,
+    MEDIA_CTRL_NEXT,
+} MediaCtrlCmd_t;
+
 void MusicMgr_Init(void);
 void MusicMgr_Tick(void);                 /* 由 UITask 每帧调用：消费事件队列、更新状态机 */
 
