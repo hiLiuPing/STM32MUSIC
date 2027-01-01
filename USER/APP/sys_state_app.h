@@ -137,6 +137,9 @@ void SysState_UpdateScreen(bool on, bool dimmed);
  * 用于息屏时暂停 FFT / 运动采样等与界面相关的处理，亮屏后恢复。 */
 bool SysState_IsScreenOn(void);
 
+/* 直接读取 MUSIC_ON 引脚：true = 蓝牙模块正在播放音乐。仅读 GPIO，可在任意上下文调用。 */
+bool SysState_BtMusicOn(void);
+
 /* 读取当前状态快照（短临界区拷贝，其他任务可调用）。 */
 void SysState_Get(sys_state_t *out);
 

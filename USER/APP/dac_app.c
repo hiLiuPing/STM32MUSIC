@@ -248,10 +248,12 @@ int DAC_App_Init(void)
 
 /*
  * 切换 DAC 输入通道：
- *   bluetooth=false（内部 MP3 软解）：SYS_CTRL=0 关蓝牙、DAC_CHOOSE=0 选 MP3、
- *       DAC_EN=0 输出开、DAC_RST=1，HPEN 先拉低静音，等 I2S DMA 启动后再解除。
+ *   bluetooth=false（内部 MP3 软解）：先软静音（写寄存器 + 拉低 HPEN），再
+ *       SYS_CTRL=0 关蓝牙、DAC_CHOOSE=0 选 MP3、DAC_EN=0、DAC_RST=1；
+ *       等 I2S DMA 启动后再由 AudioTask 解除静音。
  *   bluetooth=true（外部蓝牙输入）：SYS_CTRL=1 打开蓝牙模块、DAC_CHOOSE=1 选蓝牙、
- *       DAC_EN=0、DAC_RST=1，蓝牙信号经 DAC 直通耳放，HPEN 拉高出声。
+ *       DAC_EN=0、DAC_RST=1；必须先解除 MP3 停止/暂停时写入的 DAC 寄存器软静音，
+ *       再拉高 HPEN，否则蓝牙直通信号仍被软静音挡住导致无声。
  */
 int DAC_App_SetSource(bool bluetooth)
 {
@@ -262,16 +264,18 @@ int DAC_App_SetSource(bool bluetooth)
         HAL_GPIO_WritePin(DAC_EN_GPIO_Port, DAC_EN_Pin, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(DAC_RST_GPIO_Port, DAC_RST_Pin, GPIO_PIN_SET);
         s_source_bt = true;
-        dac_set_hpen(true);
+        /* 蓝牙通道下 DAC 直通蓝牙 I2S：解除寄存器软静音并打开耳放 */
+        dac_apply_mute(false);
     }
     else
     {
+        /* 先软静音并拉低耳放，再切回内部 MP3 通道，避免通道切换瞬间 POP */
+        dac_apply_mute(true);
         HAL_GPIO_WritePin(SYS_CTRL_GPIO_Port, SYS_CTRL_Pin, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(DAC_CHOOSE_GPIO_Port, DAC_CHOOSE_Pin, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(DAC_EN_GPIO_Port, DAC_EN_Pin, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(DAC_RST_GPIO_Port, DAC_RST_Pin, GPIO_PIN_SET);
         s_source_bt = false;
-        dac_set_hpen(false);
     }
 
     s_pins_ready = true;

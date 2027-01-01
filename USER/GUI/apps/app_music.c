@@ -14,6 +14,7 @@
 #include "music_manager.h"
 #include "music_fft_app.h"
 #include "audio_source_app.h"
+#include "sys_state_app.h"
 #include "lyric_app.h"
 #include "audio_eq_app.h"
 #include "log.h"
@@ -546,12 +547,12 @@ static void mode_icon(lm_gfx_t *g, uint8_t mode, float cx, float cy)
     }
 }
 
-static bool is_active(const music_t *m)
+static bool is_active(const music_t *m, bool bt, bool bt_on)
 {
-    /* 蓝牙外部音源激活时唱片持续旋转（内部软解已停止，由外部输入驱动） */
-    if (AudioSource_IsBt())
+    /* 蓝牙外部音源：唱片旋转跟随 MUSIC_ON（高 = 正在播放），不再恒为旋转 */
+    if (bt)
     {
-        return true;
+        return bt_on;
     }
     return m->st.playing && !m->st.paused && !m->st.buffering;
 }
@@ -734,18 +735,20 @@ static void update(lm_page_t *p, float dt)
     music_t *m = (music_t *)p;
     bool active;
     bool bt = AudioSource_IsBt();
+    bool bt_on = bt && SysState_BtMusicOn();    /* 蓝牙播放状态以 MUSIC_ON 引脚为准 */
 
     MusicMgr_GetState(&m->st);
     sync_title(m);
     sync_lyric(m, bt);
-    active = is_active(m);
+    active = is_active(m, bt, bt_on);
 
     lm_spring_set(&m->spin, active ? 1.2f : 0.f);
     lm_spring_update(&m->spin, dt);
     m->angle += m->spin.value * dt * LM_TAU * 0.55f;
     if (m->angle > 1000.f) m->angle -= LM_TAU * 150.f;
 
-    lm_spring_set(&m->morph, (bt || (m->st.playing && !m->st.paused)) ? 1.f : 0.f);
+    /* 播放/暂停图标：蓝牙输入同样跟随 MUSIC_ON（高 = 播放中显示暂停图标，低 = 暂停显示播放图标） */
+    lm_spring_set(&m->morph, (bt ? bt_on : (m->st.playing && !m->st.paused)) ? 1.f : 0.f);
     lm_spring_update(&m->morph, dt);
     lm_spring_update(&m->slide, dt);
     lm_marquee_update(&m->title, dt);
@@ -757,7 +760,8 @@ static void update(lm_page_t *p, float dt)
      * 与参考工程一致：前 5 列（低频）按 2/3 衰减，突出中高频。 */
     {
         uint8_t fb[MUSIC_FFT_BAR_COUNT];
-        bool fft_on = MusicFFT_IsActive();
+        /* 蓝牙暂停时 MUSIC_ON 为低，即使 I2S3 仍有残留数据也让柱状图平滑落回基线 */
+        bool fft_on = MusicFFT_IsActive() && (!bt || bt_on);
 
         if (fft_on)
         {

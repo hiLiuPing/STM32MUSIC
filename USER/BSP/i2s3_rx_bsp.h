@@ -4,7 +4,7 @@
 /*
  * I2S3 从机接收 DMA BSP（蓝牙音频输入 -> FFT 频谱）。
  *
- * 硬件：SPI3/I2S3 Slave RX，MSB 标准、32bit 数据格式、CPOL HIGH；
+ * 硬件：SPI3/I2S3 Slave RX，Philips 标准、32bit 数据格式、CPOL LOW；
  *       PA4=I2S3_WS，PB3=I2S3_CK，PB5=I2S3_SD；
  *       DMA1 Stream0 Channel0（SPI3_RX）循环搬运到内存。
  *

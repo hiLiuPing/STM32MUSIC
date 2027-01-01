@@ -18,9 +18,10 @@
 #define MUSIC_FFT_TWO_PI       6.28318530717958647692f
 
 #define MUSIC_FFT_PCM16_SCALE  (1.0f / 32768.0f)
-/* I2S3 接收 32bit 槽，蓝牙模块的 24bit 样本左对齐在高位：右移 8 位还原为
- * 24bit 有符号数，再按 2^23 归一化到 [-1,1]。若模块发 16bit 左对齐，结果
- * 同样落在 [-1,1]，无需区分。 */
+/* I2S3 接收 32bit 槽，蓝牙模块输出标准 I2S（Philips，与参考工程 music_blu_ai 的
+ * SAI_I2S_STANDARD + 24bit 一致）：MSB 相对 WS 边沿延迟 1 个 BCLK，样本位于槽的
+ * bits[30:7]（24bit）或 bits[30:15]（16bit），bit31 为上一帧 LSB/填充。按 2^23
+ * 归一化到 [-1,1]，16bit 兼容。 */
 #define MUSIC_FFT_BT_SAMPLE_SCALE (1.0f / 8388608.0f)
 
 /* 32 列频谱：与参考工程一致，把 bin 1..127（约 47Hz~6kHz，含中高频段）
@@ -418,7 +419,9 @@ void MusicFFT_BtProcessHalf(uint8_t half_index)
     {
         const uint16_t *frame = &p[(uint32_t)slot * 2U];
         uint32_t raw = ((uint32_t)frame[0] << 16) | (uint32_t)frame[1];
-        int32_t sample24 = (int32_t)raw >> 8;
+        /* Philips 标准 I2S：先左移 1 位把 bit30（样本 MSB）变成符号位，
+         * 再算术右移 8 位得到 24bit 有符号样本（16bit 模块同样落在高位）。 */
+        int32_t sample24 = (int32_t)(raw << 1) >> 8;
 
         fft_push_sample((float)sample24 * MUSIC_FFT_BT_SAMPLE_SCALE);
     }

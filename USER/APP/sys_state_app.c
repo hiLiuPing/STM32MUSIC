@@ -229,6 +229,12 @@ bool SysState_IsScreenOn(void)
     return s_screen_on;
 }
 
+bool SysState_BtMusicOn(void)
+{
+    /* 直接读引脚，供 Music 页动画实时跟随蓝牙播放状态（不等 1Hz 状态刷新） */
+    return HAL_GPIO_ReadPin(MUSIC_ON_GPIO_Port, MUSIC_ON_Pin) == GPIO_PIN_SET;
+}
+
 void SysState_Get(sys_state_t *out)
 {
     if (out == NULL)
